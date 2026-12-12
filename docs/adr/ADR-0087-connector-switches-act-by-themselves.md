@@ -14,6 +14,8 @@ appliesTo:
 
 A Bot's connector switch in **Bot settings › Tools** has one meaning across every connector: **on** lets the Bot use that connector by itself; **off** keeps that connector manual for the owner. Google Drive already followed this rule through `drive.pending` and renderer PDF auto-save. This decision extends the same rule to OneDrive, Notion, Feishu, DingTalk, and Outlook.
 
+**Reuse across entry points, 2026-12-12 · [ADR-0088 D3](ADR-0088-sdk-capability-extensions.md).** Share the save operation and account-scoped receipt when the owner and an authorized Bot target the same artifact and format. Keep the trigger and its permission explicit. A manual save cannot enable automatic saves. Supporting one action does not imply another, e.g. creating an Outlook draft cannot grant sending. A downstream can add a destination by implementing the appropriate save operation while keeping its own account, format and recovery semantics.
+
 ## D1 · OneDrive report auto-save
 
 The renderer builds report print PDFs, so the Host only lists what is pending:
@@ -35,6 +37,12 @@ Notion already builds page content from stored reports, and `reportMarkdown` (`s
 - **Shared copy identity.** Automatic CLI saves use `artifactId = "${botId}/${key}"`, `format = 'markdown'`, and the report root's `title` from `reportMarkdown`, matching the renderer's manual saves so manual and automatic saves update the same remote document.
 - **Pending rules.** A report is pending for a service when its Bot is unarchived, that Bot's switch for the service is on, and the newest report `rev` is not saved there (for CLI connectors, scoped to the currently connected account while connected). Web page artifacts (`g<n>`, [ADR-0070](./ADR-0070-web-page-artifacts-mcp-apps.md)) stay manual; only reports auto-save.
 - **Serial Host queues.** Each of Notion, Feishu, and DingTalk has one serial Host auto-save queue. Queues trigger when a report is accepted, patched, or block-retried, when a connection becomes connected, when a Bot switch turns on (`bot.setConnector`), and once after Host composition to catch up pending reports after a restart. A report whose save fails is logged without local paths, tokens, or raw provider errors and is skipped until its `rev` changes or the Host restarts (no retry loop or backoff). Host shutdown aborts all queues and drains them before closing connectors and the store.
+
+### Recovery check for downstream extensions
+
+The [CLI service](../../examples/desktop-bot-app/src/host/cli-connectors/service.ts) records the remote ID after the vendor call returns. A failed call and an acknowledged write with a lost response can look identical locally. The queue's in-memory failure list alone cannot establish the remote outcome after restart.
+
+For [#3161](https://github.com/aimpact-inc/byok-sdk/issues/3161), simulate a successful first create followed by a lost reply and a restart. Check the remote object count as well as the local receipt. When the provider can verify the account, destination and artifact revision, reconcile the existing object. Otherwise leave the result pending for the owner and withhold automatic replay. Repeat after an account change and revocation. This is an acceptance test for [ADR-0088 D3](ADR-0088-sdk-capability-extensions.md#d3-人与-bot-复用动作保留不同授权). Current queues have no general lost-reply guarantee.
 
 ## D3 · Outlook Bot tools (drafts only)
 

@@ -12,6 +12,8 @@ The owner approved native CLI sign-in for Feishu and DingTalk in [#3062](https:/
 
 ## Installation
 
+**Composition boundary, 2026-12-12 · [ADR-0088](ADR-0088-sdk-capability-extensions.md).** The Host exposes operations such as saving a document. The [vendor adapter](../../examples/desktop-bot-app/src/host/cli-connectors/vendors.ts) owns the mapping to commands, account selection and response parsing. A downstream can implement the same operation with another vendor while retaining Host authorization and receipts. An owner button and an authorized automatic save can share the operation without exposing a general command runner to the Bot.
+
 The Host provisions the exact pins from `src/host/cli-connectors/pins.json` on first Connect using Node's `npm install --global --prefix <host-tool-prefix> <package>@<version>`. It invokes the installed native binary directly so cancel can stop the process that polls or writes login state. DingTalk is installed with `DWS_NO_SKILLS=1` to keep the vendor installer from modifying external Agent skill directories. The Host installs its own usage notes covering read-only use, owner approval for mutations, and sign-in/out from Settings. The notes are available for the later Bot tool integration. Cloudflare can adopt the shared provisioning and process module in a later change.
 
 The command contracts were checked against the npm tarball READMEs, CLI help and pinned vendor source for [`@larksuite/cli@1.0.101`](https://github.com/larksuite/cli/tree/v1.0.101) and [`dingtalk-workspace-cli@1.0.72`](https://github.com/DingTalk-Real-AI/dingtalk-workspace-cli/tree/v1.0.72).

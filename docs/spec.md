@@ -6,6 +6,21 @@ Describe the product intent, users, workflows, acceptance scenarios, and constra
 
 [Product direction and work entry points (Chinese, with an English summary)](product-direction.zh-CN.md) covers AiphaBee-first validation, low-interruption Bot collaboration and future public apps. Roadmap items do not change current contracts.
 
+## Host ownership and execution topology
+
+[ADR-0088 D5](adr/ADR-0088-sdk-capability-extensions.md#d5-personal-host-与-saas-host)
+defines two ways to operate the same SDK. A user manages a **Personal Host**.
+A provider manages a **SaaS Host** for its tenants. They share execution
+semantics and extension contracts. Each retains its own state and grants.
+One Host owns scheduling and recovery for a given piece of work. The SDK
+execution record remains authoritative for each task's terminal state.
+
+[Topology L and Topology H](host-execution-core.md#1-ownership-and-topology)
+describe where coordination runs. A hosted service can dispatch to a device
+daemon without a Personal Host. Connecting a product client to a user's
+desktop Host leaves that Host in charge. These terms introduce no wire field,
+new distribution, or automatic transfer of work between Hosts.
+
 ## Device-local market data in Desktop Bot
 
 Desktop Bot offers Market data by default in each Bot's Tools settings. An
@@ -4110,46 +4125,68 @@ remain host deployment responsibilities.
 
 ## Host extension seams without a plugin API (#1846)
 
-A Host extends a device with declarations the SDK already has. There is no
-plugin runtime, no composition function and no plugin-side lifecycle hook: the
-decision and its reasoning are on #1846, and this section names the seams and
-the one recipe that ties them together. The skill seam per runtime is in the
+This section describes the current SDK. [#1846](https://github.com/aimpact-inc/byok-sdk/issues/1846)
+deferred a public composition API until another Host needed it.
+[ADR-0088](adr/ADR-0088-sdk-capability-extensions.md) reopens composition for
+the desktop reference and AiphaBee and sets the direction for an extension
+toolkit. The [staged plan](product-direction.zh-CN.md#s7-社区扩展) adds no
+shipped API. Today the Host composes its own declarations. The SDK exposes
+no general plugin loader, composition function or plugin lifecycle hook.
+The skill seam per runtime is in the
 [adapter capability document](adapter-capabilities.md#host-provided-skills-by-runtime-1846).
 
-**The seams that exist.** Four, all Host-declared before the daemon starts:
+**Desktop composition today.** The example starts with a product-owned
+[`extensions/host.ts`](../examples/desktop-bot-app/extensions/host.ts). Its
+[launcher](../examples/desktop-bot-app/src/host/launch.ts) checks built-in
+commands before custom argv roles. A product can provide static composition
+fields or a `createExtensions` factory. The launcher still registers market
+data before the product toolsets. Deselecting it for one Bot leaves the
+service in the build. [#3161](https://github.com/aimpact-inc/byok-sdk/issues/3161)
+tracks independent product builds with and without this service.
 
-- Runtime adapters: `createDaemonWithAdapters(config, adapters, overrides)`
-  (`packages/client/src/daemon/create-daemon.ts:854`) takes Host-built
-  `RuntimeAdapter` instances, and `createRuntimeAdapters` builds the SDK ones
-  from the same options. The list is fixed at construction, and
-  `injectedAdapterConfigConflicts` refuses `DaemonConfig.codexSandbox`,
-  `DaemonConfig.runtimeEnvironment` and `DaemonConfig.runtimes` on that path,
-  because each of them configures an adapter that `createDaemon` builds.
-- MCP toolsets: `DaemonConfig.mcpToolsets`
-  (`packages/client/src/daemon/create-daemon.ts:357`), a
-  `Record<string, McpToolsetConfig>` of stdio servers or embedded connection references.
-- Approvals: the optional `approveTools` on a user stdio server
-  (`packages/client/src/types.ts:203`).
+**Host and device responsibilities.** Toolset IDs in a task identify
+requirements. They do not install a CLI, provide credentials or supply a
+renderer. A hosted service can request a configured device capability.
+The desktop example's embedded bindings stay local. See
+[ADR-0088 D6](adr/ADR-0088-sdk-capability-extensions.md#d6-声明授权和执行分开)
+for how extensions describe these dependencies.
+
+**Current device configuration.** The Host assembles the initial configuration
+before the daemon starts. Runtime adapters stay fixed. User toolsets and
+Skills have their own reload operations.
+
+- Runtime adapters: [`createDaemonWithAdapters`](../packages/client/src/daemon/create-daemon.ts)
+  takes Host-built `RuntimeAdapter` instances. Use `createRuntimeAdapters`
+  to construct bundled adapters. Configure injected adapters directly.
+  [`injectedAdapterConfigConflicts`](../packages/client/src/daemon/create-daemon/support.ts)
+  rejects `codexSandbox`, `runtimeEnvironment`, `runtimeInstallRoot` and
+  `runtimes` in the daemon config on that path.
+- MCP toolsets: [client types](../packages/client/src/types.ts) distinguish
+  `DaemonConfig.mcpToolsets` (user stdio servers or embedded connection
+  references) from `hostReservedToolsets` (embedded Host definitions for
+  stdio or Streamable HTTP). Connected user tools follow
+  [ADR-0081](adr/ADR-0081-connected-user-toolsets.md).
+- Skills: `DaemonConfig.skills` supplies the library. `requiredSkills`
+  selects from it on supported offers.
+- Approvals: the optional `approveTools` on a user stdio server.
 - Tool authorization: `DaemonConfig.toolAuthorization`, the
   `ToolAuthorizationPolicy` of `auto` and `all` with rules (see
   [Tool authorization](#tool-authorization-auto-and-all-1061)).
 
 The capability set a device advertises is derived from those, never authored.
-`computeCapabilities` (`packages/client/src/daemon/create-daemon/support.ts:169`)
+[`computeCapabilities`](../packages/client/src/daemon/create-daemon/support.ts)
 advertises `toolset-selection` only when some adapter's
 `descriptor.capabilities.mcpToolsets` is `true`.
 It advertises `extended-toolset-selection` when toolset projection or remote
 input preparation is available.
 `conn.hello.configuredToolsets` and the presence `configuredToolsets` read
-`toolsetRegistry.snapshot().configuredToolsets` when the message is sent
-(`create-daemon/start-connection.ts:40`, `create-daemon/presence.ts:159`), and
-a task that names `requiredToolsets` is admitted only on an adapter whose
-descriptor declares `mcpToolsets`
-(`task-runner/support.ts:406`, `unmetRequirements`). A Host writes
-no capability string of its own.
+`toolsetRegistry.snapshot().configuredToolsets` when the message is sent.
+[`unmetRequirements`](../packages/client/src/daemon/task-runner/support.ts)
+requires an adapter with `mcpToolsets` for offers naming `requiredToolsets`.
 
-**One declaration per product toolset.** A Host declares each product toolset
-once, as `{ id, server, mcp, approveTools }`, and projects the fields:
+**One declaration per toolset.** For a simple Host-managed stdio toolset in
+the user registry, the Host can project `{ id, server, mcp, approveTools }`
+as follows:
 
 | Field | Projected to |
 | --- | --- |
@@ -4158,15 +4195,23 @@ once, as `{ id, server, mcp, approveTools }`, and projects the fields:
 | `mcp` | that server's `command` and `args` |
 | `approveTools` | that server's `approveTools` |
 
-`id` must satisfy `ToolsetIdSchema` (`packages/protocol/src/messages.ts:207`).
+The desktop product path uses [`ProductReservedToolsetSpec`](../examples/desktop-bot-app/src/host/permissions/types.ts)
+and [`productToolsetPolicy`](../examples/desktop-bot-app/src/host/permissions/product-toolsets.ts)
+to derive reserved definitions, mandatory IDs, selectable rows, initial
+selections and per-tool defaults. [ADR-0065 D4](adr/ADR-0065-desktop-bridge-domains-connect-usage-permissions.md)
+separates selection from authorization. Only the reviewed product path
+classifies the tools on its declared list as reads. Do not infer read access
+from a user tool description or copy product grants to a user connection.
+
+`id` must satisfy [`ToolsetIdSchema`](../packages/protocol/src/messages-common.ts).
 `server` is stricter than `id`: it must also be expressible as a runtime MCP
 server name (1-64 of `A-Z a-z 0-9 _ -`, not starting with `-`) and must not be
-an SDK-reserved name (`packages/client/src/daemon/toolset-registry.ts:164`).
+an SDK-reserved name.
 `command` must be an absolute path: `mcp_toolset_command_not_absolute` and
 `mcp_toolset_command_option_like` are raised when the registry is built or
-reloaded (`packages/client/src/daemon/toolset-registry.ts:99`), so a relative
-command name never reaches admission or a runtime `start()`. A server accepts
-only `command`, `args`, `approveTools` and `taskContext` (`toolset-registry.ts`).
+reloaded, so a relative command name never reaches admission or a runtime
+`start()`. For user stdio servers the [registry](../packages/client/src/daemon/toolset-registry.ts)
+accepts only `command`, `args`, `approveTools` and `taskContext`.
 For K8 Bots, tool execution permissions are governed by the single per-tool
 `allow` / `ask` / `deny` policy in Host (see
 [K8 per-tool permissions, default external tools, and native CLI authentication](#k8-per-tool-permissions-default-external-tools-and-native-cli-authentication-adr-058)),
@@ -4185,48 +4230,38 @@ non-read on read-only offers), `approveTools` entries become Host rules
 not supplied, and unclassified tools follow the Host's `onAsk` policy (ADR-058 D1, ADR-065 D4a–D4b). Codex
 checks the CLI version during admission for an offer carrying toolsets.
 
-**A CLI tool is an MCP stdio toolset.** The wire carries a logical id and
-nothing else, and the daemon starts a toolset server as one stdio child with
-`command` and `args`. A CLI tool therefore reaches a task exactly as an SDK
-connector does: a Host-written stdio MCP server whose `command` is that CLI.
-There is no second shape and no per-runtime CLI option to add. The daemon
+**CLI-backed capabilities.** A CLI exposed as a task MCP tool must speak MCP
+over stdio or sit behind a server that does. The offer names the logical
+toolset ID. The device owns the server's `command` and `args`. A Host can
+also use a vendor CLI internally for a connector operation such as
+[saving a report](adr/ADR-0077-desktop-feishu-dingtalk-cli-connectors.md).
+That operation needs no new wire field or general shell tool. The existing
+[Cloudflare CLI integration](adr/ADR-0058-external-effect-tools.md) has its
+own provisioning and Skill contract. The daemon
 appends a context path as the last argument only for host toolset servers
 that declare `taskContext: true` (see [Task-scoped tool
 authority](#task-scoped-tool-authority-byok-task-assertion-v1)).
 
-**Task category is a Host-side rule.** An offer carries `requiredToolsets` and
-no category: `OFFER_FIELDS` (`packages/protocol/src/messages.ts:447`) lists
-every optional offer field, and both offer branches are `.strict()`
-(`messages.ts:572`), so a category would be a wire addition with no consumer.
-A Host that needs "this task category may use these toolsets" collapses it
-into one local function that sets `requiredToolsets` before it sends the
-offer. The device already declines an id it has no definition for, before
-claim, with `required MCP toolset "<id>" is not configured on this device`
-(`task-runner/mcp-contexts.ts:200`, reached from `admitOfferLimits` in
-`task-runner/offer-admission.ts:177`), so a category label from the same
-sender as `requiredToolsets` adds no integrity the SDK owner could check; the
-SDK keeps a gate only for an invariant it owns (`docs/security.md`).
+**Task category is a Host-side rule.** The Host maps its task categories to
+`requiredToolsets` before sending an [offer](../packages/protocol/src/messages-task-offer.ts).
+The [device](../packages/client/src/daemon/task-runner/mcp-contexts.ts) declines
+an unknown ID before claim with `required MCP toolset "<id>" is not configured on this device`.
+Sending an additional category from the same Host would provide no
+independent evidence for the device to check.
 
-**"No hot reload" and `reloadMcpToolsets`.** The #1846 boundary is that a
-Host's declarations compose before the daemon starts, with no runtime install
-and no terminal user choosing them. The SDK does move one thing at runtime,
-and it is narrower than that boundary, not an exception to it.
-`Daemon.reloadMcpToolsets`
-(`packages/client/src/daemon/create-daemon/operations.ts:30`) and the control
-socket's `toolsets.reload` (`create-daemon/control-methods.ts:223`), which
-`byok-agent toolsets reload --config <path>` drives
-(`packages/client/src/bin/commands/toolsets.ts`), replace the complete
-device-local registry by expected-revision compare-and-swap
-(`packages/client/src/daemon/toolset-registry.ts:281`). What moves is the data
-behind logical ids: an already-admitted task keeps its sealed projection,
-later offers, presence heartbeats and the next `conn.hello` read the current
-ids, a same-content reload is a no-op at the same `sha256:` revision, and a
-stale or invalid reload leaves the snapshot unchanged. What cannot move is
-every adapter fact the boundary is about: the adapter list, every adapter
-option and therefore `computeCapabilities` are fixed at construction, so a
-reload can neither add a runtime nor make `toolset-selection` appear, and it
-is driven by the operator's own config, never by a terminal user choosing a
-program.
+**Configuration reload and `reloadMcpToolsets`.** The Host constructs the
+adapter list and reserved toolsets before daemon startup. Users may configure
+supported tools through the Host. Changing the user registry does not
+install a new adapter or run a general plugin loader.
+[`Daemon.reloadMcpToolsets`](../packages/client/src/daemon/create-daemon/operations.ts)
+and the control socket's `toolsets.reload` (via
+[`byok-agent toolsets reload --config <path>`](../packages/client/src/bin/commands/toolsets.ts))
+replace the user registry by expected-revision compare-and-swap. Later offers,
+presence heartbeats and the next `conn.hello` read the current IDs. Identical
+content keeps the same `sha256:` revision. A stale or invalid reload leaves
+the snapshot unchanged. Admitted tasks retain their sealed projections.
+[Revoking a connection](adr/ADR-0081-connected-user-toolsets.md) still
+terminates use of that binding.
 
 ## Durable Agent homes
 

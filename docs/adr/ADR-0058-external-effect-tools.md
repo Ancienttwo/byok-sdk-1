@@ -31,6 +31,8 @@ Bot 的执行线程需要操作浏览器、操作桌面应用、管理用户 Clo
 
 **D1. 默认工具接入与单层按工具权限模型。**
 
+**适用范围（2026-12-12，[ADR-0088 D2–D3](ADR-0088-sdk-capability-extensions.md)）**。下列默认项属于桌面产品的组合选择。下游可通过 Host 选择自己的工具，沿用同一套逐工具判断。接入新实现时分别说明调用者、操作对象和实际效果，保留原来的授权与确认要求。把 CLI 包成 MCP、增加工具描述或启用 Skill 都不能改变一次操作的权限。厂商 CLI 也可以由 Host 在已授权的业务动作内调用，参见 [ADR-0077](ADR-0077-desktop-feishu-dingtalk-cli-connectors.md)。
+
 - **三类内置外部工具直接挂给执行者线程 Turn**：
   - **浏览器**：`agent-browser`（配合 Chrome for Testing），以任务 MCP server `byok-desktop-browser` 注入每个 runtime（Claude Code、Codex、agy、Pi）的任务 MCP 配置。
   - **桌面控制**：Cua Driver（通过 `cua-driver mcp` 走 stdio，覆盖 macOS、Windows、Linux），以任务 MCP server `byok-desktop-computer` 注入每个 runtime 的任务 MCP 配置。

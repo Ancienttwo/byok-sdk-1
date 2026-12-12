@@ -1,6 +1,8 @@
 # 从 AiphaBee 到公版 App 的产品方向与重构指南
 
-2026-12-11 · 产品方向 · [产品规格](spec.md) · [本轮重构 #3094](https://github.com/aimpact-inc/byok-sdk/issues/3094)
+2026-12-13 · 产品方向 · [产品规格](spec.md) · [已完成的基础重构 #3094](https://github.com/aimpact-inc/byok-sdk/issues/3094) · [SDK 架构锐化长期方案](#s7-社区扩展)
+
+> **SDK direction · 2026-12-13.** [ADR-0088](adr/ADR-0088-sdk-capability-extensions.md) records the goal of a reliable execution core with pluggable capabilities. Section 7 proposes a toolkit for end users composing workflows and SaaS developers shipping custom operations. The first experiment builds the desktop Host with and without market data, then checks downstream upgrade costs. No plugin API has shipped as part of this decision.
 
 > **English summary.** This page records why the foundation refactor ([#3094](https://github.com/aimpact-inc/byok-sdk/issues/3094)) happens and where the product is heading. It adds no scope, release condition or public API: current scope, order and acceptance stay with the linked issues, accepted ADRs and [the product spec](spec.md). AiphaBee is the first real downstream. An ordinary user installs the desktop app, tells a Bot what they need, approves with a click and reviews the result, while their own computer acts as the first Host. The same generic Host, Bot collaboration, approval and delivery flow should later serve other SaaS products, open-source public desktop and phone apps, a user-owned server and community extensions. The phone first connects back to the user's own computer ([ADR-0079](adr/ADR-0079-mobile-remote-control.md), [#3078](https://github.com/aimpact-inc/byok-sdk/issues/3078)); guided cloud deployment comes later. Work goes to one owner Bot that returns one conclusion with evidence, which saves the user's attention without replacing authorization.
 
@@ -16,7 +18,7 @@
 
 | 演进方向 | 用户能做什么 | 要证明什么 |
 | --- | --- | --- |
-| 现在，AiphaBee 优先 | 从 SaaS 和本地 App 发起真实金融研究，授权、收结果、追问 | 通用 SDK 服务真实下游。先重构基础，再按既有计划恢复手机工作 |
+| 现在，AiphaBee 优先 | 从 SaaS 和本地 App 发起真实金融研究，授权、收结果、追问 | 基础拆分后，用真实下游验证工具组合。手机按既有计划推进 |
 | AiphaBee 整套产品发布后 | 使用开源公版桌面和手机 App。桌面运行 Host，手机先连接自己的电脑 | 拿掉特定品牌与业务，通用流程仍成立。手机无需自己跑编码 Agent |
 | 形成持续运行需求后 | 手机引导把 Agent 部署到已有 VPS，或选择云服务器购买入口。可自带模型或选购模型额度 | 电脑关机后，云端具备的任务可继续运行。本地文件、浏览器等依赖离线设备的工作要说明限制 |
 | 逐步开放创作工具 | 普通用户用对话组合工作流，社区开发者提供新能力 | 官方金融样板能被其他行业替换，复用相同的协作、授权和交付流程 |
@@ -62,7 +64,7 @@
 - **建议一件事由一个负责 Bot 汇总。** 默认交付一条结论、可核查的证据、必要的分歧与下一步。过程可展开。跨天重开能看到已做决定、理由和当前阻塞。结果不足就标明待补充。
 - **注意力预算是设计原则。** 与 Token、算力分开考虑。优先减少用户被迫切换上下文的次数。可自行处理的常规进度留在帖内，同一问题合并询问，有截止时间或阻塞多个任务的决定优先。预算不能代替授权，也不表示沉默即同意。
 
-本轮不建设遥测、推送或预算引擎。群聊与定向投递的对比验证记在 [#3049](https://github.com/aimpact-inc/byok-sdk/issues/3049#issuecomment-7640813343)。
+注意力指标沿用 [#3049 的对比验证建议](https://github.com/aimpact-inc/byok-sdk/issues/3049#issuecomment-7640813343)。已有的[按帖 Token 预算](adr/ADR-0085-topic-budget.md)和通知渠道各有职责。扩展方案不另建遥测或预算引擎。
 
 ## S5 授权与恢复
 
@@ -80,7 +82,7 @@
 
 ## S6 手机与部署
 
-**第一步是连回用户的电脑。** 按 [ADR-0079](adr/ADR-0079-mobile-remote-control.md) 和 [#3078 的更新决定](https://github.com/aimpact-inc/byok-sdk/issues/3078#issuecomment-7625063320) 执行。先完成基础重构。手机通过用户自己的连接访问 Host，配对信任独立于产品账号。通用直连路径不依赖厂商转发用户内容。其他 SaaS 的既有通道遵循各自契约。
+**第一步是连回用户的电脑。** 按 [ADR-0079](adr/ADR-0079-mobile-remote-control.md) 和 [#3078 的更新决定](https://github.com/aimpact-inc/byok-sdk/issues/3078#issuecomment-7625063320) 执行。手机通过用户自己的连接访问 Host，配对信任独立于产品账号。通用直连路径不依赖厂商转发用户内容。其他 SaaS 的既有通道遵循各自契约。
 
 - 桌面 Agent 引导连接，用户授权，Host 确认可达后再配对。手机首版仅使用获准的远程方法。不要暴露完整桌面桥接、登录材料或桌面管理能力。
 - 手机优先看待判断事项和结果。回到前台先与 Host 对账，已在别端处理的卡不能再次生效。当前无后台推送承诺，手机关闭不表示任务取消。
@@ -89,11 +91,91 @@
 
 ## S7 社区扩展
 
-AiphaBee 金融板块先做官方样板。通用协作、工具授权、定时任务、展示与产出可以供其他行业复用。金融数据源、行业判断、品牌和账号权益由产品选择。现有通用工具可继续按既有配置提供。
+### SDK 架构锐化长期方案
 
-1. 先用现有品牌配置和 Host 扩展点，验证移除下游定制后通用应用仍能工作。无需在第一版支持热安装。
-2. 以后开放构建工具。用户说出需求，Bot 优先组合已有角色、Skill、连接器、触发条件、交付物、界面与授权。确认前能看懂需要访问什么、何时运行、会产生什么结果，之后可停用。
-3. 现有能力不足时由社区开发者提供 Extension。插件复用 Host 的权限、信箱、执行与记录。插件文本、外部网页和生成的界面均不能自行授予操作权限。打包格式、分发和市场规则另议。
+**一个核心、两种 Host、统一扩展生态。** [ADR-0088 D5](adr/ADR-0088-sdk-capability-extensions.md#d5-personal-host-与-saas-host) 按管理权区分 Personal Host 与 SaaS Host。先验证用户独立工作和厂商按租户提供服务，再验证两者授权协作。每项工作只有一个 Host 负责调度和恢复。
+
+**完成标准**　普通用户能把已有能力组合成自己的工作流。SaaS 厂商能用同一套 SDK 增加、替换、升级和移除行业能力，无需修改协调器、逐个修改运行时或复制整套 Host。移除行业扩展后，[基础示例](../examples/basic/README.md)的任务仍能完成。需要某个扩展的工作能说明为什么无法继续，已有结果仍可查看。
+
+[ADR-0088](adr/ADR-0088-sdk-capability-extensions.md) 记录长期取舍。[当前规格](spec.md#host-extension-seams-without-a-plugin-api-1846) 说明今天的接入方式。以下方案按证据推进，不预定发版日期或公共 API。#3094 已完成基础拆分，后续重点验证扩展能否独立接入和退出。
+
+[三个月重构方案](sdk-refactor-13-weeks.zh-CN.md)列出开发分工、验收与回退（2026-12-14 至 2027-03-12）。[0.53 范围建议](sdk-refactor-13-weeks.zh-CN.md#053-范围建议)单独评估本次发布。任务进度见 [#3161](https://github.com/aimpact-inc/byok-sdk/issues/3161)。
+
+### 两种定制，一条工作路径
+
+| 谁在定制 | 从哪里开始 | 怎样知道成功 |
+| --- | --- | --- |
+| 普通用户 | 对 Bot 说「交易日收盘后检查自选股，把报告存到飞书，有数据缺口再问我」。预览负责人、执行时间、读取范围、目标账号和需要确认的动作 | 先试跑且不对外写入，确认后开启，随后能改目标、暂停或移除。连接过期只需补足缺失步骤。换账号重新确认 |
+| SaaS 厂商或个人开发者 | 参考官方样例增加「客户续约摘要」，接入 CRM 读取接口和报告保存渠道。声明输入、结果、错误、所需授权和支持的入口 | 用户点击和获准的 Bot 能调用同一业务操作。替换 CRM 供应商只改扩展与产品配置。未授权、断线、取消和重试有可检查的结果 |
+
+AiphaBee 金融研究提供真实下游场景。客户续约只做可控的非金融样例，用来发现通用代码对金融、品牌或账号的隐含依赖。两者都要能回答「能力从哪里来，谁能用，为什么当前不可用，停用会影响什么」。
+
+### 近期 · 验证产品能否独立装配桌面 Host
+
+**先做两种构建。** [桌面入口](../examples/desktop-bot-app/src/host/launch.ts)同时注册行情工具和分派行情 MCP 命令。[工具面板](../examples/desktop-bot-app/nsh-app/src/features/conversation/BotToolsPanel.tsx)还按行情 ID 选择翻译。只从设置里去掉勾选，仍会把行情带进产品。试验要同时检查运行路径、界面和打包产物。
+
+1. **参考产品。** 通过已有的 [Host 扩展入口](../examples/desktop-bot-app/extensions/host.ts)组合行情声明及 stdio 入口。保留默认选中、主动关闭、16 个名额已满时保留原选择、逐工具授权与同任务图表证据。重启不覆盖用户选择。
+2. **无金融产品。** 同一 Host 基础实现只换产品配置和扩展。验证没有行情注册、命令、面板行或专属打包依赖。用该构建完成基础任务、取消、审批与恢复。已有工作仍要求行情时明确提示，既有结果仍可查看。另跑 [basic](../examples/basic/README.md) 作对照。
+3. **下游产品。** 在隔离副本接入 [AiphaBee 的金融和 Excel 工具](https://github.com/Ancienttwo/aiphabee/blob/3161c9b5d815b62c1d7934deee134e58b1876559/desktop/aiphabee/index.ts)。保留金融必选且指定读取可免询问、Excel 必选且读取仍需询问的差异。核对账号、计量、远程连接、打包和升级时还需手改的文件。
+4. **按证据提取。** [三方基线](sdk-refactor-13-weeks.zh-CN.md#三方基线)显示两份工具策略的差异来自上游演进。先检验下游能否直接采用新版本。分别比较可选全集和初始选中集合。只有两端能删除对应副本且维护成本下降时才提取公共实现。否则保留行为测试，回退到各自固定的版本。
+
+### 中期 · 交付可独立使用的扩展开发套件
+
+**两条集成路径分别验收。** 同一只读操作复用业务声明，各自绑定实际执行环境。只要其中一条路径缺少证据，就单独标明已验证的范围。
+
+| 路径 | 谁调度和恢复 | 验证什么 |
+| --- | --- | --- |
+| A · Personal Host 连接产品 | AiphaBee 桌面端。网页通过[远程连接](https://github.com/Ancienttwo/aiphabee/blob/3161c9b5d815b62c1d7934deee134e58b1876559/desktop/aiphabee/remote-bridge.ts)访问获准的方法 | 网页和桌面共用原任务，批准只生效一次。中断、解绑或撤销各有明确结果，独立本地任务继续 |
+| B · SaaS Host 调度设备 | [托管示例](../examples/hosted-bot-collaboration/README.md)维护租户状态并调度设备 daemon | 模拟租户甲允许、乙拒绝，设备不支持时给出原因。跨租户不共享身份、连接、批准或回执 |
+
+[Worker 示例](../examples/hosted-bot-collaboration-worker/README.md)的本地验证不能证明云上部署和真实连接器已可用。每条路径都能独立撤回候选配置，保留原任务和回执。
+
+参考 DSH 的[有序组合与配置检查](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/docs/architecture.md#profiles-and-bundles)和[插件开发教程](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/docs/cordis-tutorial/01-first-plugin.md)。套件覆盖从空项目到交付的完整过程。下表描述工具职责，具体命令和包划分待试点验证。
+
+| 开发环节 | 作者获得什么 | 验收与退出 |
+| --- | --- | --- |
+| 建立样例 | 可运行的 TypeScript 最小项目、只读 MCP、带账号的 Connector、CLI 支撑的保存操作和用户可复用的组合模板 | 从干净项目接入一个新操作，无需修改 SDK 源码。移除样例后基础任务仍能执行 |
+| 声明与组合 | 具名配置显式选择扩展。操作声明区分稳定 ID、版本、输入输出、实际效果、所需能力和可用入口。实现按需提供调用、取消、回读或释放接口 | 检查重名、缺依赖、版本和设备能力。无静默覆盖。错误指向来源，失败保留上一次有效配置 |
+| 检查与试跑 | 输出脱敏的有效配置、能力来源、各入口可见性和不可用原因。复用现有诊断、任务观察和授权判定。用模拟账号和目标预览副作用 | 预览不产生外部写入。实际调用时重新核对权限。无法模拟的操作明确标记 |
+| 契约测试 | 复用 testkit 与 conformance 的测试方式，提供模拟 Host、连接和回执。为人、Bot、定时触发分别重放相同输入 | 验证权限差异、取消、重复触发、撤销、换账号、未知结果、升级和重启。失败只撤回候选扩展 |
+| 打包与交付 | 可检查的扩展版本、依赖和所需授权差异，附接入说明、测试结果与回退办法 | 厂商从独立项目交付固定版本。升级新增权限须重新确认。回退前验证旧版本能读取现有数据 |
+
+**先用两种操作验证接口。** 仅支持读取的扩展无需实现登录、写入、订阅等空方法。下表是套件要表达的业务信息，字段名待定。
+
+| 接口要回答的问题 | 读取行情 | 保存报告 |
+| --- | --- | --- |
+| 输入与结果 | 标的、周期 → 带来源、时间和缺口的数据 | 报告标识、修订、格式、目的地 → 账号范围内可核对的回执 |
+| 谁可以发起 | 获准的工作线程。用于图表时仍需同任务证据 | 用户手动保存，或用户明确开启的 Bot 自动保存。两者复用业务操作，各自检查授权 |
+| 怎样替换实现 | 由产品选择行情来源，MCP 负责工具调用 | 复用 [CLI 厂商适配器](../examples/desktop-bot-app/src/host/cli-connectors/vendors.ts)和[自动保存队列](../examples/desktop-bot-app/src/host/connectors/auto-save.ts)，用飞书和钉钉验证替换。保留 Drive 与 OneDrive 由渲染端生成 PDF 的差异 |
+| 出错怎么办 | 无数据或来源变化时明示缺口，不把旧价格当新价格 | 同账号同目标重用回执。写入后断线先核对目标，账号变化则重新确认 |
+
+**接入前检查环境。** 按 [ADR-0088 D6](adr/ADR-0088-sdk-capability-extensions.md#d6-声明授权和执行分开)分别核对执行位置、调用方式、资源、凭据归属、操作效果和恢复方式。例如保存 PDF 先检查渲染器，再检查目标账号的写权限。只在本机登录的 CLI 无法由云端直接调用。缺少设备绑定时说明缺什么，不能隐式换账号或将凭据搬到云端。
+
+### 长期 · 用户和厂商可以独立演进
+
+**共存验收。** 一个 Personal Host 分别连接两个 SaaS。断开其中一个后，另一个连接和独立任务仍能使用。模拟报告保存成功但回执丢失，重连后由原 Host 对账，确认只有一份远端成果。无法确认时显示待核对，不能在另一端重做。退出试点时移除测试连接，核对各端授权和既有结果。
+
+1. 用户用对话或界面组合角色、Skill、触发条件、操作和成果。分享模板时只带逻辑引用。接收方在自己的 Host 选择账号、补足依赖并确认范围。插件文本、外部网页和生成的界面都不能自行授予操作权限。
+2. 官方与下游使用同一套开发工具。由未参与 SDK 开发的人按公开说明完成非金融样例，记录仍需访问内部实现的步骤。核心无需识别新行业、新厂商或新增一组特例。
+3. 验证停用、替换、升级和降级。停用后新任务不再选入，运行中的任务遵守已封存配置与实时撤销规则。停止订阅、释放资源，保留既有回执和待核对操作。恢复旧版不能重放已发生的外部写入。
+4. 有真实分发需求时再选择第三方扩展的安装、版本兼容和隔离方式。无需先建设市场、通用热加载器、第二套调度器或通用事件总线。
+
+### 技术选型和验证记录
+
+**建议沿用 TypeScript Host、Hono HTTP 入口和 Rust 原生组件。** [自托管 server](../packages/server/src/index.ts) 将设备请求交给共享协调内核。扩展面向业务操作与类型，HTTP、桌面 Bridge 和 MCP 各自转换输入输出。普通扩展作者无需依赖 Hono 上下文或修改 Rust 外壳。原生窗口、进程监管和依赖平台句柄语义的文件操作沿用 [ADR-0052](adr/ADR-0052-desktop-native-ui-nsh-mixed.md) 与 [ADR-0067](adr/ADR-0067-agent-memory-filesystem-helper-rust.md)。
+
+遇到平台接口缺失、可复现的性能瓶颈或安装体积约束时，先对单个组件做同输入对照。记录启动到首个任务可用时间、峰值内存、P95 延迟、安装体积、构建签名和支持平台数，计入进程通信与跨平台发布成本。缺乏收益证据时沿用原实现。
+
+每一阶段用相同版本、数据和权限设置比较基线与候选，同时报告无改善或退化的结果。
+
+| 维度 | 对照指标 |
+| --- | --- |
+| 复杂度 | 接入一个工具需要维护的声明数、改动的核心文件和新增公共接口，包含下游与生成器 |
+| 性能 | 冷启动与组合耗时、单次调用 P50/P95、内存、每份有效成果的工具调用数 |
+| 可靠性 | 业务输出差异、授权差异、恢复后丢失或重复写入、取消与撤销后仍在运行的操作 |
+| 维护成本 | 新作者接入用时、同时改动的仓库、升级时手工同步点、测试和回退步骤 |
+
+扩大权限、误报成功、丢失成果或重复写入均须先解决。远程操作结果未知时，先回读或请用户核对。回退代码无法撤销已经发生的外部动作。
 
 ## S8 验收与证据
 
@@ -117,6 +199,7 @@ AiphaBee 金融板块先做官方样板。通用协作、工具授权、定时�
 | 工作 | 建议先读 | 父 Issue |
 | --- | --- | --- |
 | 基础重构、白标、构建与可移植 | [S3 重构取舍](#s3-重构取舍) | [#3094 Foundation refactor](https://github.com/aimpact-inc/byok-sdk/issues/3094) |
+| SDK 工具套件与定制 | [S7 架构锐化方案](#s7-社区扩展) · [ADR-0088](adr/ADR-0088-sdk-capability-extensions.md) | [#3161 实施主线](https://github.com/aimpact-inc/byok-sdk/issues/3161) · [#1846 历史设计](https://github.com/aimpact-inc/byok-sdk/issues/1846) |
 | 信箱、帖子与协作 | [S4 协作与注意力预算](#s4-协作与注意力预算) | [#3048 BBS 方案](https://github.com/aimpact-inc/byok-sdk/issues/3048) · [#3049 注意力后续](https://github.com/aimpact-inc/byok-sdk/issues/3049) |
 | 首用、建 Bot 与确认 | [S5 授权与恢复](#s5-授权与恢复) | [#3021 Main Bot 建 Bot 确认卡](https://github.com/aimpact-inc/byok-sdk/issues/3021) |
 | 手机、远程连接与部署 | [S6 手机与部署](#s6-手机与部署) | [#3078 Mobile remote control](https://github.com/aimpact-inc/byok-sdk/issues/3078) |

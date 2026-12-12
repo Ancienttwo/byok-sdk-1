@@ -22,6 +22,8 @@ A scan result identifies a candidate. The Host checks the selected definition ag
 
 ## Registry and execution
 
+**Composition boundary, 2026-12-12 · [ADR-0088](ADR-0088-sdk-capability-extensions.md).** User customization can select a reviewed binding for a Bot. A reusable configuration may describe which connection is needed. It cannot transport a live login, promote that binding into a [reserved product definition](ADR-0065-desktop-bridge-domains-connect-usage-permissions.md) or transfer the previous owner's approvals. A receiving Host resolves the connection locally and checks what the selected runtime supports.
+
 Keep connected servers in the user registry for discovery, reload and explicit selection. Store an opaque connection ID in place of executable or HTTP configuration. The embedded Host binds the ID to its product, toolset, server and reviewed definition. A changed binding gets a new ID. An unknown or revoked binding cannot be used. A downstream Host can supply its own reviewed definitions and implement the same resolver with its own OS custody backend.
 
 The wire still carries logical toolset IDs. Connected entries require direct exposure and a task-scoped loopback gateway so adapters never receive upstream credentials and calls remain subject to tool authorization. Keep them out of prepared tasks and search exposure until those paths can enforce the same invariants. A downstream can select the toolset in an ordinary direct task on a gateway-capable adapter.
