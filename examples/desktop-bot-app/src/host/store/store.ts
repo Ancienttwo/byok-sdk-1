@@ -64,7 +64,7 @@ export interface WechatAccount {
 
 const sqlEnum = (values: readonly string[]) => values.map(value => `'${value}'`).join(', ');
 
-// Stores from other versions are refused under the start-fresh rule (ADR-057 D9).
+// Schema 17 converts once. Earlier stores use explicit Start fresh (ADR-0057 D11).
 const SCHEMA_VERSION = 18;
 const CONFLICT_TOPIC_PREFIX = 'conflict_check_topic:';
 /**
@@ -268,6 +268,10 @@ export class StoreFormatError extends Error {
   }
 }
 
+function requiresFreshStore(version: unknown): boolean {
+  return typeof version === 'number' && Number.isInteger(version) && version >= 0 && version < MIGRATABLE_SCHEMA;
+}
+
 /** Only an empty file, the current format or the one format that migrates to it can be opened. */
 function assertSupportedStore(db: DatabaseSync, file: string): 'empty' | typeof SCHEMA_VERSION | typeof MIGRATABLE_SCHEMA {
   const objects = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE ${SQLITE_USER_OBJECT}`).get() as { n: number };
@@ -276,8 +280,11 @@ function assertSupportedStore(db: DatabaseSync, file: string): 'empty' | typeof 
   if (meta === undefined) throw new StoreFormatError(`Host store ${file} holds tables but no schema version`, { code: 'host_store_schema_invalid' });
   const version = (db.prepare(`SELECT value FROM meta WHERE key = 'schema'`).get() as { value: unknown } | undefined)?.value;
   if (version === SCHEMA_VERSION || version === MIGRATABLE_SCHEMA) return version;
+  const action = requiresFreshStore(version)
+    ? 'Start fresh creates a new store and K8 ledger. Take a snapshot with the previous app first. Your existing data stays in the previous folders after they move aside.'
+    : 'Keep the original store and use a matching version of the app.';
   throw new StoreFormatError(
-    `Host store ${file} has schema ${String(version)}; this Host reads schema ${SCHEMA_VERSION} and migrates schema ${MIGRATABLE_SCHEMA}. Start fresh with a new store and K8 ledger (ADR-057 D9)`,
+    `Host store ${file} has schema ${String(version)}; this Host reads schema ${SCHEMA_VERSION} and migrates schema ${MIGRATABLE_SCHEMA}. ${action}`,
     { code: 'host_store_schema_unsupported', ...(typeof version === 'number' && Number.isInteger(version) ? { foundVersion: version } : {}) },
   );
 }
@@ -314,8 +321,7 @@ function migrationRows(db: DatabaseSync, file: string): ConvertedRows {
 export function hostStoreRefusal(file: string, error: unknown): HostStoreCompatibility {
   const reason = error instanceof Error ? error.message : String(error);
   if (error instanceof StoreFormatError) {
-    const older = error.code === 'host_store_schema_unsupported'
-      && error.foundVersion !== undefined && error.foundVersion >= 0 && error.foundVersion < SCHEMA_VERSION;
+    const older = error.code === 'host_store_schema_unsupported' && requiresFreshStore(error.foundVersion);
     return {
       store: 'host-store', path: file, verdict: older ? 'new-path-repair' : 'rejected',
       ...(error.code ? { code: error.code } : {}), reason,

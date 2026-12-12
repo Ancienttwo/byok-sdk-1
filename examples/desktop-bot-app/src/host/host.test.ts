@@ -32,6 +32,7 @@ import { composeHost, lateOfferOptions, lateServerConsumers, stoppedDaemonConfig
 import { k8LedgerTenant } from './k8/conversation.ts';
 import { precheckHostStores } from './precheck.ts';
 import { RESTORE_COMMAND, SNAPSHOT_COMMAND, SNAPSHOT_STATUS_COMMAND, START_FRESH_COMMAND } from '../recovery/protocol.ts';
+import { snapshotStores } from '../recovery/stores.ts';
 import { runRestoreCommand, runSnapshotCommand, runSnapshotStatusCommand, runStartFreshCommand, startFresh } from './recovery.ts';
 import { runDesktopHost, superviseHost, type DesktopHostExtensions, type HostArgvRoleContext } from './launch.ts';
 import brand from '../../brand.config.ts';
@@ -1861,6 +1862,49 @@ describe('desktop Host composition', () => {
     input.write(encodeMessage({ id: 3, method: 'shutdown' }));
     expect(JSON.parse((await reply)[0] as string)).toEqual({ id: 3, result: null });
     await host;
+  });
+
+  it('upgrades 0.52 with one explicit Start fresh and retains the old snapshot, ledger and permissions (#3163)', { timeout: 120_000 }, async () => {
+    await makeRoot();
+    useFakeRuntimeAdapters();
+    const config = options();
+    const layout = { storeDir: config.storeDir, scratchRoot: { path: path.join(config.storeDir, 'tmp') }, hostStorageRoot: config.hostStorageRoot };
+    const host = path.join(layout.hostStorageRoot, 'host');
+    const file = path.join(host, 'store.sqlite');
+    await mkdir(host, { recursive: true });
+    await mkdir(layout.storeDir);
+    const old = new DatabaseSync(file);
+    try {
+      old.exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
+        INSERT INTO meta VALUES ('schema', 15);
+        CREATE TABLE rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, announcement TEXT NOT NULL DEFAULT '',
+          archived INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL) STRICT;
+        INSERT INTO rooms (id, name, created) VALUES ('r1', 'research', 1)`);
+    } finally { old.close(); }
+    const permissions = JSON.stringify({ schemaVersion: 2, revision: 4, tools: { 'agent-browser/click': 'deny' } });
+    await writeFile(path.join(host, 'permissions.json'), permissions);
+    new HostLedger(path.join(host, 'k8.sqlite'), k8LedgerTenant(config.productId), { ...botLedgerOptions, expectedFormats: { k8: 10 } }).close();
+    const original = await hostFiles(host);
+    expect(await stoppedState(config)).toMatchObject({
+      state: 'stopped', storeRefused: true, reason: expect.stringMatching(/schema 15;.*Start fresh.*snapshot/),
+    });
+    expect(await hostFiles(host)).toEqual(original);
+
+    await snapshotStores(layout, '0.52.0');
+    await startFresh({ layout, stamp: 'upgrade', productId: config.productId, deviceCredentials: config.deviceCredentials! });
+    const restarted = await composeHost(config);
+    try {
+      expect(restarted.daemon.status().lifecycle.phase).toBe('running');
+    } finally { await restarted.close(); }
+    expect(readSqliteFileUnchanged(file, db => db.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value)).toBe(18);
+    const aside = `${host}.aside-upgrade`;
+    const retained = path.join(aside, 'snapshots', '0.52.0', 'host');
+    for (const dir of [aside, retained]) {
+      for (const { name, sha256 } of original) {
+        expect(createHash('sha256').update(await readFile(path.join(dir, name))).digest('hex')).toBe(sha256);
+      }
+    }
+    expect(readSqliteFileUnchanged(path.join(retained, 'store.sqlite'), db => db.prepare('SELECT name FROM rooms').get()?.name)).toBe('research');
   });
 
   it('starts fresh: moves the stores aside, clears the enrollment last, and moves everything back when the clear is refused', { timeout: 120_000 }, async () => {

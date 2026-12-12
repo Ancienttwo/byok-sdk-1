@@ -332,6 +332,16 @@ export interface ConvertedRows {
 
 /** Every widget and report row of a schema-17 store, converted; the first row that is not a schema-17 row refuses them all. */
 export function convertStoreRows(db: DatabaseSync): ConvertedRows {
+  // Early schema-17 builds saved remote IDs without the revision. Dropping one can turn an update into a second
+  // create, and assigning a revision can claim a save that never happened. Refuse during the read-only precheck
+  // and on direct open alike. Absent or empty pre-release tables carry no such mappings.
+  for (const table of ['notion_saves', 'cli_artifact_saves']) {
+    const columns = db.prepare(`PRAGMA table_info("${table}")`).all();
+    if (columns.length && !columns.some(column => column.name === 'rev') && db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get()) {
+      throw new StoreMigrationRefused(table, 'missing_saved_revision',
+        'Save receipts have no known revision. Keep this store and reconcile remote copies with the previous app before upgrading.');
+    }
+  }
   const widgets = new Map<number, MigratedWidget>();
   for (const row of db.prepare('SELECT id, item FROM widgets ORDER BY id').all() as unknown as { id: number; item: string }[]) {
     widgets.set(row.id, migrateWidget(row.id, row.item));
@@ -356,13 +366,6 @@ const REPORT_RECEIPTS = [
   `DELETE FROM main.notion_saves WHERE bot_id = :bot AND artifact_key = :key AND kind = 'report'`,
   `DELETE FROM main.cli_artifact_saves WHERE artifact_id = :bot || '/' || :key`,
 ];
-
-/**
- * Save receipts that schema 17 gained a required `rev` for without a version bump. A store written before has no rev
- * for them, and the copy cannot know which rev was saved, so it keeps none of them: the item shows as not saved, and
- * the switch or a manual save writes it again.
- */
-const REV_RECEIPTS = new Set(['notion_saves', 'cli_artifact_saves']);
 
 const userTables = (db: DatabaseSync, schema: string): string[] =>
   (db.prepare(`SELECT name FROM ${schema}.sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name`).all() as unknown as { name: string }[])
@@ -434,7 +437,6 @@ export function migrateHostStore(file: string, schemaSql: string, convert: (db: 
   const target = `${file}.schema-18`;
   rmSync(target, { force: true });
   let dropped: ReadonlyMap<number, string> = new Map();
-  let unrevved = 0;
   readSqliteSnapshot(file, (old, copyPath) => {
     const rows = convert(old);
     dropped = rows.dropped;
@@ -459,10 +461,6 @@ export function migrateHostStore(file: string, schemaSql: string, convert: (db: 
           // By name: a store written before a column with a default joined schema 17 (topics.budget, topic_posts.kind)
           // leaves it at that default.
           const names = (db.prepare(`PRAGMA old.table_info("${table}")`).all() as unknown as { name: string }[]).map(c => c.name);
-          if (REV_RECEIPTS.has(table) && !names.includes('rev')) {
-            unrevved += (db.prepare(`SELECT count(*) AS n FROM old."${table}"`).get() as { n: number }).n;
-            continue;
-          }
           const columns = names.map(name => `"${name}"`).join(', ');
           db.exec(`INSERT INTO main."${table}" (${columns}) SELECT ${columns} FROM old."${table}"`);
         }
@@ -515,5 +513,4 @@ export function migrateHostStore(file: string, schemaSql: string, convert: (db: 
   for (const sidecar of [`${file}-wal`, `${file}-shm`]) rmSync(sidecar, { force: true });
   // Once per report, after the swap: the precheck converts the same rows and must not log them again.
   for (const [id, rule] of dropped) console.error(`Host store report r${id} has no admissible form in schema 18 and was dropped (${rule})`);
-  if (unrevved > 0) console.error(`Host store dropped ${unrevved} Notion, 飞书 and 钉钉 save receipts that name no saved rev; those copies save again`);
 }

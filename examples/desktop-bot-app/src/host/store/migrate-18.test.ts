@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isPlainObject } from '../../widgets/spec.ts';
 import { GOLDEN } from '../../widgets/fixtures.ts';
 import { itemConfig } from '../genui/config.ts';
+import { HostStore, inspectHostStore } from './store.ts';
 import { convertStoreRows, migrateHostStore, migrateReport as migrateReportRow, migrateWidget, StoreMigrationRefused, type MigratedReport } from './migrate-18.ts';
 
 const finance = GOLDEN.find(fixture => fixture.item.snapshot !== null && Object.hasOwn(fixture.item.snapshot as object, 'subject'))!.item;
@@ -218,24 +219,28 @@ describe('migrateHostStore', () => {
   }
   const digest = (file: string) => (existsSync(file) ? createHash('sha256').update(readFileSync(file)).digest('hex') : null);
 
-  it('folds the WAL, copies every other table by column name and its sequence, and replaces the file', () => {
-    // Written before its Notion and CLI receipts had a rev: no saved rev can be known, so none of them is kept.
-    const file = store17([[1, JSON.stringify({ ...finance, id: 'w1' })]], [], `DROP TABLE notion_saves; DROP TABLE cli_artifact_saves;
-      CREATE TABLE notion_saves (bot_id TEXT NOT NULL, artifact_key TEXT NOT NULL, kind TEXT NOT NULL, page_id TEXT NOT NULL, PRIMARY KEY (bot_id, artifact_key, kind)) STRICT;
-      CREATE TABLE cli_artifact_saves (connector TEXT NOT NULL, account TEXT NOT NULL, artifact_id TEXT NOT NULL, format TEXT NOT NULL, remote_id TEXT NOT NULL, PRIMARY KEY (connector, account, artifact_id, format)) STRICT;
-      INSERT INTO notion_saves VALUES ('b', 'r9', 'report', 'n9');
-      INSERT INTO cli_artifact_saves VALUES ('feishu', 'me', 'b/r9', 'markdown', 'x9'), ('dingtalk', 'me', 'b/g1', 'markdown', 'x1');`);
+  const preRevisionReceipts = 'ALTER TABLE notion_saves DROP COLUMN rev; ALTER TABLE cli_artifact_saves DROP COLUMN rev;';
+
+  it.each([
+    ['notion_saves', "INSERT INTO notion_saves VALUES ('b', 'r9', 'report', 'n9')"],
+    ['cli_artifact_saves', "INSERT INTO cli_artifact_saves VALUES ('feishu', 'me', 'b/r9', 'markdown', 'x9')"],
+  ])('refuses to lose %s mappings when the saved revision is unknown (#3163)', (table, seed) => {
+    const file = store17([[1, JSON.stringify({ ...finance, id: 'w1' })]], [], preRevisionReceipts + seed);
+    const before = [digest(file), digest(`${file}-wal`)];
+    const reason = `${table} cannot move to schema 18 (missing_saved_revision)`;
+    expect(inspectHostStore(file)).toMatchObject({
+      verdict: 'rejected', code: 'host_store_migration_refused', reason: expect.stringContaining(reason),
+    });
+    expect(() => HostStore.open(file)).toThrow(reason);
+    expect([digest(file), digest(`${file}-wal`)]).toEqual(before);
+    expect(existsSync(`${file}.schema-18`)).toBe(false);
+    expect(existsSync(`${file}.schema17`)).toBe(false);
+  });
+
+  it('folds the WAL and copies by column name, including empty older receipt tables', () => {
+    const file = store17([[1, JSON.stringify({ ...finance, id: 'w1' })]], [], preRevisionReceipts);
     expect(existsSync(`${file}-wal`)).toBe(true);
-    const logged: unknown[][] = [];
-    const log = console.error;
-    console.error = (...line: unknown[]) => { logged.push(line); };
-    try {
-      migrateHostStore(file, NEW_SCHEMA, convertStoreRows);
-    } finally {
-      console.error = log;
-    }
-    expect(logged).toHaveLength(1);
-    expect(String(logged[0]![0]).includes('dropped 3 Notion, 飞书 and 钉钉 save receipts')).toBe(true);
+    migrateHostStore(file, NEW_SCHEMA, convertStoreRows);
     const migrated = new DatabaseSync(file, { readOnly: true });
     try {
       expect(migrated.prepare(`SELECT key, value FROM meta ORDER BY key`).all()).toEqual([{ key: 'schema', value: 18 }, { key: 'widget_seq', value: 1 }]);
@@ -249,6 +254,46 @@ describe('migrateHostStore', () => {
       migrated.close();
     }
     expect(existsSync(`${file}.schema-18`)).toBe(false);
+  });
+
+  it.each([true, false])('upgrades once with the #3156 topic tables present: %s (#3163)', present => {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'host-topics-18-'));
+    const file = path.join(dir, 'store.sqlite');
+    // The two schema-17 variants differ only in the presence of these topic tables. Build the unchanged
+    // tables from the Host and give widgets and reports their old storage shape.
+    HostStore.open(file).close();
+    const source = new DatabaseSync(file);
+    try {
+      source.exec(`
+        UPDATE meta SET value = 17 WHERE key = 'schema';
+        DROP TABLE widgets;
+        DROP TABLE reports;
+        CREATE TABLE widgets (id INTEGER PRIMARY KEY, bot_id TEXT, thread_id TEXT, turn_id TEXT, anchor INTEGER, item TEXT);
+        CREATE TABLE reports (id INTEGER PRIMARY KEY, bot_id TEXT, thread_id TEXT, turn_id TEXT, anchor INTEGER, rev INTEGER, payload TEXT, subjects TEXT, items TEXT);
+        INSERT INTO bots (id, name, role, persona, model, created) VALUES ('b', 'Bot', 'role', '', 'pi', 1);
+        INSERT INTO groups (id, name, created) VALUES ('g', 'group', 1);
+        INSERT INTO topics (id, group_id, title, created) VALUES ('t', 'g', 'topic', 2);
+        INSERT INTO cli_artifact_saves VALUES ('feishu', 'account', 'b/r9', 'markdown', 'copy', NULL, 2);
+      `);
+      if (present) {
+        source.exec(`
+          INSERT INTO topic_decisions VALUES ('d', 't', 'b', 'choice', 'q', 'a', 'owner', NULL, 3);
+          INSERT INTO topic_files VALUES ('t', 'report.txt', 4);
+        `);
+      } else source.exec('DROP TABLE topic_decisions; DROP TABLE topic_files;');
+    } finally { source.close(); }
+    const before = digest(file);
+    expect(inspectHostStore(file).verdict).toBe('accepted');
+    // The second open reads schema 18 and must not replace the rollback copy.
+    for (let n = 0; n < 2; n++) {
+      const store = HostStore.open(file);
+      try {
+        expect(store.topicDecisions('t')).toEqual(present ? [{ botId: 'b', at: 3, kind: 'choice', by: 'owner', question: 'q', answer: 'a' }] : []);
+        expect(store.topicFiles('t')).toEqual(present ? [{ path: 'report.txt', at: 4 }] : []);
+        expect(store.cliArtifactSave('feishu', 'account', { artifactId: 'b/r9', format: 'markdown' })).toMatchObject({ id: 'copy', rev: 2 });
+      } finally { store.close(); }
+      expect(digest(`${file}.schema17`)).toBe(before);
+    }
   });
 
   it('keeps the schema-17 file as <store>.schema17, replacing an older backup, and puts schema 18 at the main path with its mode', () => {
