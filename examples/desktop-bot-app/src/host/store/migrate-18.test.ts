@@ -10,7 +10,7 @@ import { isPlainObject } from '../../widgets/spec.ts';
 import { GOLDEN } from '../../widgets/fixtures.ts';
 import { itemConfig } from '../genui/config.ts';
 import { HostStore, inspectHostStore } from './store.ts';
-import { convertStoreRows, migrateHostStore, migrateReport as migrateReportRow, migrateWidget, StoreMigrationRefused, type MigratedReport } from './migrate-18.ts';
+import { convertStoreRows, migrateHostStore, migrateReport as migrateReportRow, migrateWidget, StoreMigrationRefused, TOPIC_DECISIONS_PENDING, type MigratedReport } from './migrate-18.ts';
 
 const finance = GOLDEN.find(fixture => fixture.item.snapshot !== null && Object.hasOwn(fixture.item.snapshot as object, 'subject'))!.item;
 const { subject: _subject, ...withoutSubject } = finance.snapshot as unknown as Record<string, unknown>;
@@ -243,7 +243,9 @@ describe('migrateHostStore', () => {
     migrateHostStore(file, NEW_SCHEMA, convertStoreRows);
     const migrated = new DatabaseSync(file, { readOnly: true });
     try {
-      expect(migrated.prepare(`SELECT key, value FROM meta ORDER BY key`).all()).toEqual([{ key: 'schema', value: 18 }, { key: 'widget_seq', value: 1 }]);
+      expect(migrated.prepare(`SELECT key, value FROM meta ORDER BY key`).all()).toEqual([
+        { key: 'schema', value: 18 }, { key: TOPIC_DECISIONS_PENDING, value: 1 }, { key: 'widget_seq', value: 1 },
+      ]);
       expect(migrated.prepare(`SELECT name, seq FROM sqlite_sequence`).all()).toEqual([{ name: 'entries', seq: 2 }]);
       expect(migrated.prepare(`SELECT component FROM widgets`).all()).toEqual([{ component: finance.component }]);
       expect(migrated.prepare(`SELECT count(*) AS n FROM widget_actions`).get()).toEqual({ n: 1 });
@@ -256,7 +258,7 @@ describe('migrateHostStore', () => {
     expect(existsSync(`${file}.schema-18`)).toBe(false);
   });
 
-  it.each([true, false])('upgrades once with the #3156 topic tables present: %s (#3163)', present => {
+  it.each([true, false])('upgrades once with the #3156 topic tables present: %s (#3163)', async present => {
     dir = mkdtempSync(path.join(os.tmpdir(), 'host-topics-18-'));
     const file = path.join(dir, 'store.sqlite');
     // The two schema-17 variants differ only in the presence of these topic tables. Build the unchanged
@@ -284,11 +286,19 @@ describe('migrateHostStore', () => {
     } finally { source.close(); }
     const before = digest(file);
     expect(inspectHostStore(file).verdict).toBe('accepted');
+    const load = vi.fn(async () => [{
+      id: 'd', topicId: 't', botId: 'b', kind: 'choice' as const, question: 'q', answer: 'recovered', by: 'owner' as const, at: 3,
+    }]);
     // The second open reads schema 18 and must not replace the rollback copy.
     for (let n = 0; n < 2; n++) {
       const store = HostStore.open(file);
       try {
-        expect(store.topicDecisions('t')).toEqual(present ? [{ botId: 'b', at: 3, kind: 'choice', by: 'owner', question: 'q', answer: 'a' }] : []);
+        if (n === 0) expect(store.topicDecisions('t')).toHaveLength(present ? 1 : 0);
+        await store.backfillTopicDecisions(load);
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(store.topicDecisions('t')).toEqual([
+          { botId: 'b', at: 3, kind: 'choice', by: 'owner', question: 'q', answer: present ? 'a' : 'recovered' },
+        ]);
         expect(store.topicFiles('t')).toEqual(present ? [{ path: 'report.txt', at: 4 }] : []);
         expect(store.cliArtifactSave('feishu', 'account', { artifactId: 'b/r9', format: 'markdown' })).toMatchObject({ id: 'copy', rev: 2 });
       } finally { store.close(); }

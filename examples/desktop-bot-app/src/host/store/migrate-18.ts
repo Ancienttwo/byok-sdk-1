@@ -30,6 +30,7 @@ import { itemConfig, TASK_OBSERVATION_SOURCE } from '../genui/config.ts';
 
 /** The one older store schema that this build moves to its own. */
 export const MIGRATABLE_SCHEMA = 17;
+export const TOPIC_DECISIONS_PENDING = 'schema17_topic_decisions_pending';
 
 export class StoreMigrationRefused extends Error {
   readonly row: string;
@@ -464,6 +465,10 @@ export function migrateHostStore(file: string, schemaSql: string, convert: (db: 
           const columns = names.map(name => `"${name}"`).join(', ');
           db.exec(`INSERT INTO main."${table}" (${columns}) SELECT ${columns} FROM old."${table}"`);
         }
+      }
+      // The K8 ledger and approval snapshots open later. Keep this marker across a crash after the file swap.
+      if (db.prepare('SELECT 1 FROM main.topics LIMIT 1').get()) {
+        db.prepare('INSERT OR REPLACE INTO main.meta (key, value) VALUES (?, 1)').run(TOPIC_DECISIONS_PENDING);
       }
       db.exec('DELETE FROM main.sqlite_sequence; INSERT INTO main.sqlite_sequence SELECT * FROM old.sqlite_sequence');
       const widget = db.prepare(`INSERT INTO main.widgets (id, bot_id, thread_id, turn_id, anchor, component, record, actions)

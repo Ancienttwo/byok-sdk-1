@@ -6759,7 +6759,14 @@ renderer draws the A2UI surfaces gen-ui projects for its catalogs.
   and reconcile its receipts first.
   The migration reads the schema-17 file through a snapshot
   copy, writes schema 18 to a temp file and renames it atomically, keeping the
-  schema-17 file as `<store>.schema17`. Each row is built under the live item
+  schema-17 file as `<store>.schema17`. For stores with topics, the first
+  conversation open imports retained K8 answers, card decisions, answer
+  roots and resolved tool approvals before recovery. This preserves existing
+  decision IDs and leaves expired history absent. The import commits the
+  rows and clears its pending marker in one transaction. A failed read
+  leaves the import pending for the next open. Later reads use the stored
+  decisions alone.
+  Each widget and report row is built under the live item
   config, the one the Host admits and reads with (number check and `checkText`
   included), and read back with `restore()`; the stored rev is kept. Removed
   fields are dropped (a choice's `min` and `max`), a `toggle` field becomes a

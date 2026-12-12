@@ -2156,7 +2156,7 @@ describe('group topic P2 follow-ups (#3048)', () => {
 });
 
 describe('group topic memory follow-ups (#3049)', () => {
-  it('derives TopicView.decisions across choice, text, confirmable_action and tool approval for two Bots', async () => {
+  it('preserves TopicView.decisions for two Bots across a schema-17 upgrade and restart', async () => {
     const fx = await open();
     await fx.conversation.saveBot(WRITER);
     await fx.conversation.saveBot(READER);
@@ -2271,6 +2271,50 @@ describe('group topic memory follow-ups (#3049)', () => {
     expect((await topics.topic(otherTopic)).decisions).toEqual([
       { at: snap.questions[otherQ]!.answeredAt!, botId: WRITER.id, kind: 'text', question: 'Other question?', answer: 'Other answer', by: 'owner' },
     ]);
+
+    // Simulate the earlier schema 17 after all projections were acknowledged. No outbox replay can restore these rows.
+    await fx.conversation.close();
+    fx.store.close();
+    const file = path.join(fx.root, 'host', 'store.sqlite');
+    const legacy = new DatabaseSync(file);
+    try {
+      legacy.exec(`
+        UPDATE meta SET value = 17 WHERE key = 'schema';
+        ALTER TABLE widgets RENAME COLUMN record TO item;
+        ALTER TABLE reports RENAME COLUMN record TO payload;
+        ALTER TABLE reports ADD COLUMN rev INTEGER;
+        ALTER TABLE reports ADD COLUMN items TEXT;
+        DELETE FROM topic_forwards WHERE kind = 'answer';
+        DROP TABLE topic_decisions;
+        DROP TABLE topic_files;
+      `);
+    } finally { legacy.close(); }
+    const approvals = vi.spyOn(fx.server.tasks, 'approvals').mockImplementation(async taskId =>
+      taskId === rChildTaskId ? { taskId, dropped: 0, items: [{
+        kind: 'approval', approvalId: 'ap-1', status: 'approved', lifecycle: 'approval-responded',
+        correlation: 'paired', firstRevision: 1, sourceRevisions: [1, 2], sourceEnvelopeIds: ['request', 'resolution'],
+        summary: 'Run release dry-run', resolvedAt: toolResolvedAt,
+      }, {
+        kind: 'approval', approvalId: 'ap-2', status: 'pending', lifecycle: 'approval-requested',
+        correlation: 'unpaired-request', firstRevision: 3, sourceRevisions: [3], sourceEnvelopeIds: ['waiting'],
+      }] } : undefined);
+    fx.store = HostStore.open(file);
+    // Losing access to approvals during the first open must leave the import retryable after the SQLite swap.
+    approvals.mockRejectedValueOnce(new Error('Approval read interrupted'));
+    await expect(openConversation(fx)).rejects.toThrow('Approval read interrupted');
+    expect(fx.store.topicDecisions(topicId)).toEqual([]);
+    fx.store.close();
+    fx.store = HostStore.open(file);
+    fx.conversation = await openConversation(fx);
+    expect(fx.store.topicDecisions(topicId)).toEqual(view.decisions);
+    expect(fx.store.topicDecisions(otherTopic)).toEqual([expect.objectContaining({ answer: 'Other answer' })]);
+    expect(fx.store.topicForwards(topicId).filter(row => row.kind === 'answer')).toHaveLength(2);
+    expect(approvals).toHaveBeenCalledWith(rChildTaskId);
+    approvals.mockClear();
+    await reopen(fx);
+    expect(approvals).not.toHaveBeenCalled();
+    expect(fx.store.topicDecisions(topicId)).toEqual(view.decisions);
+    approvals.mockRestore();
   }, 90_000);
 
   it('captures previous seen boundary in TopicView.lastSeenAt before marking replies seen', async () => {

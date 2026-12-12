@@ -28,7 +28,7 @@ import type {
   TopicPostRecord, TopicRow, TopicBotRow, StandingRule, TranscriptEntry, TurnProjection, TurnRecord, WidgetActionSubmission,
   ReportWriteResult, WidgetCaller, WidgetRecord, WidgetSource,
 } from './types.ts';
-import { convertStoreRows, migrateHostStore, MIGRATABLE_SCHEMA, StoreMigrationRefused, type ConvertedRows } from './migrate-18.ts';
+import { convertStoreRows, migrateHostStore, MIGRATABLE_SCHEMA, TOPIC_DECISIONS_PENDING, StoreMigrationRefused, type ConvertedRows } from './migrate-18.ts';
 
 import { INBOUND_MCP_CALL_METHODS, INBOUND_MCP_CALL_OUTCOMES, INBOUND_MCP_TRANSPORTS,
   type InboundMcpCallLogEntry, type InboundMcpKeyView, type McpCallLogParams } from '../connect/types.ts';
@@ -1620,6 +1620,19 @@ export class HostStore {
   /** The unarchived topics, oldest first: the Host reads their Bots' new replies for calls. */
   liveTopics(): TopicRow[] {
     return (this.db.prepare(`SELECT * FROM topics WHERE archived = 0 ORDER BY created, id`).all() as unknown as TopicRecord[]).map(topicOf);
+  }
+
+  /** Complete the schema-17 import before serving topics. Read the other stores outside the write transaction. */
+  async backfillTopicDecisions(load: () => Promise<readonly (TopicDecisionRecord & { answerRoot?: string })[]>): Promise<void> {
+    if (!this.db.prepare('SELECT 1 FROM meta WHERE key = ?').get(TOPIC_DECISIONS_PENDING)) return;
+    const rows = await load();
+    this.transaction(() => {
+      for (const row of rows) {
+        if (row.answerRoot !== undefined) this.recordTopicForward(row.answerRoot, row.topicId, row.botId, 'answer');
+        this.recordTopicDecision(row);
+      }
+      this.db.prepare('DELETE FROM meta WHERE key = ?').run(TOPIC_DECISIONS_PENDING);
+    });
   }
 
   /** Records one decision for a topic keyed by its unique question, card, or tool-approval id; idempotent on id. */
