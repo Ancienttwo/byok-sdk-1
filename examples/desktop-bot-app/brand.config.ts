@@ -19,6 +19,8 @@ export interface BrandConfig extends ConversationBrand {
   readonly releasePageUrl?: string;
   /** First-run seeding: which role presets OnboardingScreen creates (default: `{ bots: 'first' }`). */
   readonly firstRun?: FirstRunConfig;
+  /** Omit these skills from the app catalog. Existing installations and owner-imported skills stay available. */
+  readonly excludedCatalogSkills?: readonly string[];
   /** Google connectors (ADR-0075). Public OAuth clients from the downstream's own Google Cloud project. */
   readonly googleOAuth?: {
     readonly desktopClientId: string;

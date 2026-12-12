@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { appImageRuntimeNotice, checkAppImageRuntimeNotice, checkRustLicenses, licenseInventory, licenseReport, permissive,
   rustLicenseInventory, rustPermissive } from './license-gate.mjs';
-import { nodeLicenseFile } from './bundle-host.mjs';
+import { buildHostExecutable, nodeLicenseFile } from './bundle-host.mjs';
 import { noticesText } from './notices.mjs';
 import { embeddedRustNotices } from './rust-embedded-notices.mjs';
 
@@ -75,6 +76,55 @@ describe('license gate', () => {
     assert.deepEqual(licenseReport(inventory).refused.map(entry => entry.name), ['copyleft']);
     write(root, 'stage/host/native/addon.node', '');
     assert.throws(() => licenseInventory(options), /stage\/host\/native\/addon.node ships in no package/);
+  });
+
+  it('accepts only named, private workspace directories and checks their dependencies', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'byok-workspace-'));
+    roots.push(dir);
+    const root = path.join(dir, 'desktop');
+    mkdirSync(root);
+    const pkg = { name: '@app/tools', private: true, version: '0.0.0' };
+    write(dir, 'tools/package.json', pkg);
+    write(dir, 'tools/node_modules/lib/package.json', { name: 'lib', private: true, version: '1.0.0' });
+    const metafiles = [{ inputs: { '../tools/index.ts': {}, '../tools/node_modules/lib/index.js': {} } }];
+    const inventory = firstPartyPackages => licenseInventory({ root, metafiles, manifests: [], copiedRoots: [], firstPartyPackages });
+    const config = { '@app/tools': '../tools' };
+    const result = licenseReport(inventory(config));
+    assert.match(result.table, /@app\/tools \| workspace \| first-party/);
+    assert.deepEqual(result.refused.map(pkg => pkg.name), ['lib']);
+    assert.equal(licenseReport(inventory({ '@app/tools': '../wrong' })).refused.length, 2);
+    assert.throws(() => inventory({ ...config, lib: '../tools/node_modules/lib' }), /expected a private workspace/);
+    write(dir, 'tools/package.json', { ...pkg, private: false });
+    assert.throws(() => inventory(config), /expected a private workspace/);
+    write(dir, 'tools/package.json', { ...pkg, license: 'GPL-3.0-only' });
+    assert.throws(() => inventory(config), /expected a private workspace/);
+  });
+
+  it('embeds only selected Wasm files and gates each shipped binary on matching permissive crate notices', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'byok-wasm-'));
+    roots.push(root);
+    const entry = write(root, 'main.js', "import bytes from './engine.wasm'; console.log(WebAssembly.validate(bytes));");
+    const binary = write(root, 'engine.wasm', Buffer.from('0061736d01000000', 'hex'));
+    const executable = path.join(root, 'host.cjs');
+    const bundle = rustWasm => buildHostExecutable({ entry, format: 'cjs', executable, rustWasm });
+    await assert.rejects(bundle([]), /No loader is configured/);
+    await bundle([binary]);
+    assert.equal(execFileSync(process.execPath, [executable], { encoding: 'utf8' }).trim(), 'true');
+    write(root, 'package.json', { name: 'desktop', license: 'MIT' });
+    const metafiles = [{ inputs: { 'engine.wasm': {} } }];
+    const inventory = () => licenseInventory({ root, metafiles, manifests: [], copiedRoots: [] });
+    const crate = { name: 'engine', version: '1.0.0', license: 'MIT' };
+    write(root, 'crates.json', []);
+    assert.throws(inventory, /no Rust crate inventory/);
+    write(root, 'crates.json', [{ ...crate, license: 'GPL-3.0-only' }]);
+    assert.throws(inventory, /refused Rust crates/);
+    write(root, 'crates.json', [crate]);
+    write(root, 'THIRD_PARTY_NOTICES.txt', 'Rust crate engine 1.0.0\nLicense: BSD\nLicense text');
+    assert.throws(inventory, /no Wasm notice/);
+    write(root, 'THIRD_PARTY_NOTICES.txt', 'Rust crate engine 1.0.0\r\nLicense: MIT\r\nLicense text');
+    const [notice] = inventory().wasmNotices;
+    assert.equal(notice.owner, 'desktop');
+    assert.match(notice.files[0].text, /License text/);
   });
 
   it('writes package and mapped license files and NOTICE, holds MIT text, lists first-party files, and refuses missing license texts', () => {

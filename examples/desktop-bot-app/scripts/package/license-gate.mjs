@@ -197,6 +197,21 @@ function compare(a, b) {
   return a < b ? -1 : 1;
 }
 
+// The product vendors its Rust dependency inventory and full notices beside the binary.
+// Run the shell's crate checks even when the package that owns the Wasm is first-party.
+function rustWasmNotice(owner, file) {
+  const dir = path.dirname(file);
+  const crates = readJson(path.join(dir, 'crates.json'));
+  assert.ok(Array.isArray(crates) && crates.length > 0, `License gate: no Rust crate inventory for ${file}`);
+  checkRustLicenses(crates);
+  const notice = 'THIRD_PARTY_NOTICES.txt';
+  const text = readFileSync(path.join(dir, notice), 'utf8').replaceAll('\r\n', '\n').trim();
+  for (const { name, version, license } of crates) {
+    assert.ok(`\n${text}`.includes(`\nRust crate ${name} ${version}\nLicense: ${license}\n`), `License gate: no Wasm notice for ${name}@${version}`);
+  }
+  return { owner, component: `Rust crates in ${path.basename(file)}`, files: [{ file: notice, text }] };
+}
+
 /**
  * The shipped packages, by `name@version`: the owner of each input of the esbuild
  * metafiles (paths relative to `root`, the builds' working directory), each of
@@ -206,14 +221,25 @@ function compare(a, b) {
  * an `unpackaged` key wins over the package around it. `source`, the package.json
  * of the package a reviewed file comes from, adds that package to the inventory.
  */
-export function licenseInventory({ root, metafiles, manifests, copiedRoots, unpackaged }) {
+export function licenseInventory({ root, metafiles, manifests, copiedRoots, unpackaged, firstPartyPackages = {} }) {
+  const firstParty = new Map();
+  const wasmNotices = new Map();
   const inventory = new Map();
   const add = (pkg, where) => inventory.set(`${pkg.name}@${pkg.version}`, { name: pkg.name, version: pkg.version, license: pkg.license, where });
   for (const input of metafiles.flatMap(metafile => Object.keys(metafile.inputs))) {
     // esbuild lists a module that a package's `browser` field maps to false as `(disabled):<path>`; nothing of it ships.
     if (input.startsWith('(disabled):')) continue;
-    const { pkg, dir } = owningPackage(path.resolve(root, input));
-    add(pkg, slashed(path.relative(root, dir)) || '.');
+    const file = path.resolve(root, input);
+    const { pkg, dir } = owningPackage(file);
+    const where = slashed(path.relative(root, dir)) || '.';
+    if (file.endsWith('.wasm')) wasmNotices.set(file, rustWasmNotice(pkg.name, file));
+    // Match both the name and exact directory. A first-party package's dependencies still pass the gate.
+    if (Object.hasOwn(firstPartyPackages, pkg.name) && firstPartyPackages[pkg.name] === where) {
+      assert.ok(pkg.private === true && (pkg.license === undefined || pkg.license === 'UNLICENSED')
+        && !where.split('/').includes('node_modules') && !realpathSync(dir).split(path.sep).includes('node_modules'),
+        `License gate: expected a private workspace package without third-party licensing at ${where}`);
+      firstParty.set(pkg.name, { name: pkg.name, where });
+    } else add(pkg, where);
   }
   for (const manifest of manifests) add(readJson(manifest), slashed(path.relative(root, path.dirname(manifest))));
   const reviewed = [];
@@ -235,13 +261,15 @@ export function licenseInventory({ root, metafiles, manifests, copiedRoots, unpa
       else if (!packageDirs.some(dir => file.startsWith(dir))) throw new Error(`License gate: ${file} ships in no package and is not a reviewed file`);
     }
   }
-  return { packages: [...inventory.values()].sort((a, b) => compare(a.name, b.name) || compare(String(a.version), String(b.version))), reviewed };
+  return { packages: [...inventory.values()].sort((a, b) => compare(a.name, b.name) || compare(String(a.version), String(b.version))), reviewed,
+    firstPartyPackages: [...firstParty.values()].sort((a, b) => compare(a.name, b.name)), wasmNotices: [...wasmNotices.values()] };
 }
 
 /** The inventory as Markdown, and the packages whose declared license is not permissive. */
-export function licenseReport({ packages, reviewed }) {
+export function licenseReport({ packages, reviewed, firstPartyPackages = [] }) {
   const refused = packages.filter(entry => !permissive(entry.license));
   const table = ['| Package | Version | License | Shipped from |', '| --- | --- | --- | --- |',
+    ...firstPartyPackages.map(entry => `| ${entry.name} | workspace | first-party | ${entry.where} |`),
     ...packages.map(entry => `| ${entry.name} | ${entry.version} | ${JSON.stringify(entry.license ?? null)}${refused.includes(entry) ? ' **refused**' : ''} | ${entry.where} |`),
     '', 'Shipped without a package manifest:', '', '| File | Provenance | Licensed as |', '| --- | --- | --- |',
     ...reviewed.map(entry => `| ${entry.file} | ${entry.provenance} | ${entry.package ?? 'first-party, not checked'} |`)].join('\n');

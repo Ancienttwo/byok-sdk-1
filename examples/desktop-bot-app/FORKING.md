@@ -44,6 +44,25 @@ What you do not need: `scripts/ci/*` and `.github/workflows/ci.yml` are this rep
 
 The UI reads only semantic theme tokens from `theme.cssVars` in `nsh-app/nsh.json`, verified in light and dark by `nsh-app/src/ui/theme.test.tsx`. `nsh-app/DESIGN.md` describes the design.
 
+### Product extensions and packaged assets
+
+Use [`extensions/host.ts`](extensions/host.ts) to supply the product's Host roles and composition. A custom `runArgvRole` handles only its own commands, returns an exit code on completion and returns `undefined` for the rest. Built-in commands run first. Use the `helperHost` executable and optional entry supplied to `createExtensions` for child commands. Choose either this factory or static composition fields. Keep the same role names and argument handling in development and in the Node single executable (SEA).
+
+A product that supplies spreadsheet tools can set `excludedCatalogSkills: ['xlsx']` in `brand.config.ts`. This removes the skill from the catalog and its install commands. It leaves previously installed skills, user imports and tool approvals alone.
+
+For a private workspace package with a Rust Wasm module, edit [`extensions/packaging.mjs`](extensions/packaging.mjs). Paths use forward slashes relative to the desktop app root.
+
+```js
+export default {
+  firstPartyPackages: { '@example/sheets': '../packages/sheets' },
+  rustWasm: ['../packages/sheets/vendor/sheets_bg.wasm'],
+};
+```
+
+- List only reviewed private packages you own. The license report matches both package name and directory. Packages under `node_modules`, dependencies of a workspace package and packages with declared third-party licenses remain subject to license checks.
+- Import the listed file from the extension and pass the embedded bytes to the module's synchronous initializer. Keep the SDK's `import.meta` checks. Place `crates.json` (an array of `{ name, version, license }` entries) and `THIRD_PARTY_NOTICES.txt` beside each binary. Include a `Rust crate <name> <version>` line followed by `License: <SPDX expression>` and the complete license texts for every crate. Packaging checks the crate licenses and includes the notices for each bundled module.
+- Run the role using `node dist/host/host.cjs <role>` after `bun run build:host`, then test the packaged Host with the same role and inspect the distributed notices. For a self-hosted macOS CI runner, pass its isolated test keychain as an absolute path in `BYOK_CI_MACOS_KEYCHAIN_PATH` with `CI=true`. Keep that override out of shipped builds.
+
 ## 3. Your SaaS as the roster and history authority
 
 K8 runs in `team: 'external'` mode with an external history. In this app, the authority for both is the local Host store (`src/host/store/store.ts`, SQLite under `<hostStorageRoot>/host/`). `src/host/k8/conversation.ts` is the only code that talks to both sides.

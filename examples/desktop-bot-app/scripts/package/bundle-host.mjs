@@ -20,6 +20,7 @@ import { build } from 'esbuild';
 import postject from 'postject';
 import { PI_PACKAGE_NAME, sdkNativeAssetTargets, sdkPackagingAssetLayout } from '@byok-sdk/client';
 import { byokSdkPackaging, copySdkPackagingAssets, sdkBundleImportMetaExemptions } from '@byok-sdk/client/packaging';
+import packaging from '../../extensions/packaging.mjs';
 import { licenseInventory } from './license-gate.mjs';
 import { rewriteMachoLcUuidFile } from './macho-uuid.mjs';
 import { watchTemplateDefine } from './watch-template.mjs';
@@ -60,14 +61,15 @@ export function hostLicenseInventory({ root, host, metafiles, manifests = [] }) 
     ...win32.files.map(file => [`${native}/${file}`, { provenance: `${win32.package} ${win32.version}, the official koffi addon @byok-sdk/client pins`, source: manifestOf(client, 'koffi') }]),
     ...[...sdkNativeAssetTargets.darwin.files, ...win32.agentMemoryHelper.files].map(file => [`${native}/${file}`, { provenance: 'the Agent memory helper of @byok-sdk/client (this repository, Apache-2.0)' }]),
   ].map(([file, entry]) => [`${hostDir}/${file}`, entry]));
-  return licenseInventory({ root, metafiles, manifests, copiedRoots: [host], unpackaged });
+  return licenseInventory({ root, metafiles, manifests, copiedRoots: [host], unpackaged, firstPartyPackages: packaging.firstPartyPackages });
 }
 
 /**
  * Bundles `entry` to `executable` (CommonJS, or that bundle inside a SEA); the executable's directory must hold the SDK assets.
  * Returns the esbuild metafile (input paths relative to the app root).
  */
-export async function buildHostExecutable({ entry, format, executable }) {
+export async function buildHostExecutable({ entry, format, executable, rustWasm = packaging.rustWasm ?? [] }) {
+  const binaries = new Set(rustWasm.map(file => realpathSync(path.resolve(root, file))));
   const work = mkdtempSync(path.join(tmpdir(), 'byok-desktop-host-'));
   try {
     const bundle = format === 'cjs' ? executable : path.join(work, 'host.cjs');
@@ -79,6 +81,13 @@ export async function buildHostExecutable({ entry, format, executable }) {
     const result = await build({ absWorkingDir: root, tsconfig: path.join(root, 'tsconfig.json'), metafile: true, entryPoints: [entry], bundle: true, platform: 'node',
       format: 'cjs', target: 'node24', outfile: bundle, logLevel: 'silent', define: { 'import.meta.main': 'true', ...template.define },
       plugins: [{
+        name: 'product-rust-wasm',
+        setup(build) {
+          build.onLoad({ filter: /\.wasm$/ }, ({ path: file }) => {
+            if (binaries.has(file)) return { contents: readFileSync(file), loader: 'binary' };
+          });
+        },
+      }, {
         name: 'browser-viewer',
         setup(build) {
           build.onLoad({ filter: /[\\/]host[\\/]browser[\\/]viewer-html\.ts$/ }, () => {

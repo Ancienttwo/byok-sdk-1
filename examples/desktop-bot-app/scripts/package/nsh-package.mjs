@@ -139,7 +139,7 @@ async function assemble({ root, config, target, platform, signing, runtime, runt
   const hostDir = path.relative(root, stage).split(path.sep).join('/');
   const notices = noticesText({ root, packages: inventory.packages, node: seaNodeLicense(),
     firstParty: inventory.reviewed.filter(entry => !entry.package).map(entry => path.posix.relative(hostDir, entry.file)),
-    nsh: { crates, systemLibraries, embedded }, localLicenses });
+    nsh: { crates, systemLibraries, embedded: [...embedded, ...inventory.wasmNotices] }, localLicenses });
   const host = injectHost({ stage, resources, notices, verify: platform === 'win32' ? verifyKoffi : undefined });
 
   mkdirSync(deliverables);

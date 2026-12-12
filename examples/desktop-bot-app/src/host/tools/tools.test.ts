@@ -5,7 +5,7 @@ import path from 'node:path';
 import { isSkillPackPathSafe, SKILL_PACK_FILE_MAX_BYTES, SKILL_PACK_MAX_BYTES, SKILL_PACK_MAX_FILES } from '@byok-sdk/core';
 import { describe, expect, it, vi } from 'vitest';
 import { CATALOG, catalogEntryFolder, materializeCatalogEntry, type CatalogEntry } from './catalog.ts';
-import { toolsDomain } from './domain.ts';
+import { productCatalog, toolsDomain } from './domain.ts';
 import { catalogRuntimePath } from './dependency-plan.ts';
 import { missingFor, needsCheck, type NeedsCheck } from './needs.ts';
 import { logicalId, programResolver, scanAgentTools, type ScanPlaces } from './scan.ts';
@@ -361,6 +361,16 @@ describe('Settings › Tools: the catalog (#2896)', () => {
   }) as typeof fetch;
 
   const allFound: NeedsCheck = async () => ({ programs: new Set(), modules: new Set() });
+
+  it('excludes a product-replaced skill from both catalog and install without changing the reference catalog', async () => {
+    const { card, domain } = installFixture(productCatalog(['xlsx']), {}, allFound);
+    expect(await card('xlsx')).toBeUndefined();
+    expect(await card('pdf')).toMatchObject({ id: 'pdf' });
+    for (const method of ['tools.add', 'tools.install'] as const) {
+      await expect(domain.handlers[method]({ id: 'xlsx' })).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(productCatalog().some(entry => entry.id === 'xlsx')).toBe(true);
+  });
 
   it('every entry has a unique id that the skill library takes, and files that fit its pack rules', () => {
     const ids = CATALOG.map(entry => entry.id);
