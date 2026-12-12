@@ -1,7 +1,7 @@
 import type { CliConnectorId, CliSaveParams } from '../../bridge/domains/cli-connectors.ts';
 import type { NotionArtifactRef, NotionView } from '../../bridge/domains/notion.ts';
 import { reportMarkdown } from '../../widgets/report-markdown.ts';
-import { CliSavePendingError, type AutomaticCliSave } from '../cli-connectors/service.ts';
+import { CliAutoSaveSkipped, CliSavePendingError, type AutomaticCliSave } from '../cli-connectors/service.ts';
 import type { HostStore, PendingReport } from '../store/store.ts';
 import type { BotConnector } from '../store/types.ts';
 
@@ -147,6 +147,7 @@ export function createReportAutoSave(options: ReportAutoSaveOptions): ReportAuto
           rev: report.record.rev,
         }, { account, enabled: () => store.botConnectors(botId).includes(id) });
       } catch (error) {
+        if (error instanceof CliAutoSaveSkipped) return;
         if (error instanceof CliSavePendingError) changed();
         throw error;
       }

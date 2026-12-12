@@ -25,6 +25,9 @@ export class CliMissingError extends Error {
   constructor() { super(CLI_CONNECTOR_MISSING); }
 }
 
+/** Selection went stale before any write. A future grant or account change may select it again. */
+export class CliAutoSaveSkipped extends Error {}
+
 export interface AutomaticCliSave {
   readonly account: string;
   enabled(): boolean;
@@ -198,7 +201,7 @@ export class CliConnectorService {
     return this.#queue(async () => {
       const signal = this.#signal(OPERATION_TIMEOUT);
       const account = await this.#account(signal);
-      if (automatic && account.key !== automatic.account) throw new Error('The connected account changed.');
+      if (automatic && account.key !== automatic.account) throw new CliAutoSaveSkipped('The connected account changed.');
       const existing = this.#receipt(account.key, input);
       if (automatic && existing && existing.rev >= input.rev) return existing;
       await mkdir(this.scratchRoot, { recursive: true, mode: 0o700 });
@@ -210,7 +213,7 @@ export class CliConnectorService {
           await writeFile(path.join(cwd, file), input.content, { encoding: input.format === 'pdf' ? 'base64' : 'utf8', mode: 0o600 });
         }
         signal.throwIfAborted();
-        if (automatic && !automatic.enabled()) throw new Error('The Bot connector is off.');
+        if (automatic && !automatic.enabled()) throw new CliAutoSaveSkipped('The Bot connector is off.');
         // Commit before launching the first write. A timeout, crash or lost local commit cannot prove
         // a create failed. An earlier confirmed ID instead targets an overwrite on both providers.
         if (!existing) {
