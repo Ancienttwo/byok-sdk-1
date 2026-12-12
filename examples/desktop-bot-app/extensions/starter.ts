@@ -2,14 +2,12 @@
 import { McpServerToolError, serveMcpOverStdio } from '@byok-sdk/client/mcp-server';
 import { z } from 'zod';
 import type { DesktopHostExtensions } from '../src/host/launch.ts';
-import type { Operation } from './preview.ts';
+import { declareTraits } from './preview.ts';
 
-export const renewals = {
-  id: 'renewals_due', location: 'device', protocol: 'mcp', needs: ['runtime'],
-  custody: 'none', effect: 'read', recovery: 'retry',
-} as const satisfies Operation;
+export const renewalTraits = declareTraits({ id: 'example-renewals', mcpToolset: ['renewals_due'] });
+export const [renewals] = renewalTraits.mcpToolset;
 
-const server = 'example-renewals';
+const server = renewalTraits.id;
 const role = 'example-renewals-mcp';
 const input = z.strictObject({ days: z.number().int().min(1).max(90) });
 const output = z.strictObject({

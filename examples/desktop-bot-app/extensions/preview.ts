@@ -35,7 +35,7 @@ interface Blocker {
 }
 
 // Validate plain data before reading it. Even the validation error must omit untrusted keys and values.
-function check(valid: boolean): void {
+function check(valid: boolean): asserts valid {
   if (!valid) throw new TypeError('Invalid operation preview');
 }
 
@@ -50,15 +50,66 @@ function fields(data: object, keys: string[], optional = false) {
   }
 }
 
-function requirements(list: readonly Dependency[]) {
+function logicalId(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 128 && /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/u.test(value);
+}
+
+function values<T extends string>(list: readonly T[], valid: (value: T) => boolean): Set<T> {
   check(Array.isArray(list) && Reflect.ownKeys(list).length === list.length + 1);
-  const result = new Set<Dependency>();
+  const result = new Set<T>();
   for (let i = 0; i < list.length; i++) {
-    const need = Object.getOwnPropertyDescriptor(list, i)?.value;
-    check(dependencies.includes(need));
-    result.add(need);
+    const field = Object.getOwnPropertyDescriptor(list, i);
+    check(field?.enumerable === true && 'value' in field && valid(field.value));
+    result.add(field.value);
   }
   return result;
+}
+
+/** Select only the device capabilities this extension supplies. No executable, account or grants. */
+export interface TraitSelection {
+  readonly id: string;
+  readonly auth?: true;
+  readonly artifactSink?: true;
+  readonly notifier?: true;
+  readonly mcpToolset?: readonly string[];
+}
+
+type ReadOperations<Names extends readonly string[]> = {
+  readonly [K in keyof Names]: Operation & { readonly id: Names[K] };
+};
+
+type Declared<T extends TraitSelection> = {
+  readonly [K in keyof T]: K extends 'id' ? T[K] : K extends 'mcpToolset' ? ReadOperations<NonNullable<T[K]>> : Operation;
+};
+
+/** Build immutable operation metadata. Host adapters supply their own modes, formats and execution. */
+export function declareTraits<const T extends TraitSelection>(
+  selection: T & Record<Exclude<keyof T, keyof TraitSelection>, never>,
+): Declared<T> {
+  fields(selection, ['id', 'auth', 'artifactSink', 'notifier', 'mcpToolset'], true);
+  check(Object.hasOwn(selection, 'id') && logicalId(selection.id) && Object.keys(selection).length > 1);
+  const { id } = selection;
+  const operations: Record<string, string | Operation | readonly Operation[]> = { id };
+  for (const [key, suffix] of [['auth', 'connect'], ['artifactSink', 'save'], ['notifier', 'send-to-self']] as const) {
+    if (!Object.hasOwn(selection, key)) continue;
+    check(selection[key] === true);
+    const operationId = id + '.' + suffix;
+    check(logicalId(operationId));
+    operations[key] = Object.freeze({
+      id: operationId, location: 'device', protocol: 'cli', custody: 'device', effect: 'write',
+      needs: Object.freeze(key === 'artifactSink' ? ['filesystem', 'cli'] as const : ['cli'] as const),
+      recovery: 'confirm',
+    });
+  }
+  if (Object.hasOwn(selection, 'mcpToolset')) {
+    const names = values(selection.mcpToolset!, logicalId);
+    check(names.size > 0 && names.size === selection.mcpToolset!.length);
+    operations.mcpToolset = Object.freeze([...names].map(name => Object.freeze({
+      id: name, location: 'device', protocol: 'mcp', custody: 'none', effect: 'read',
+      needs: Object.freeze(['runtime'] as const), recovery: 'retry',
+    })));
+  }
+  return Object.freeze(operations) as Declared<T>;
 }
 
 /**
@@ -75,14 +126,14 @@ export function inspectOperation(operation: Operation, host: HostEvidence) {
   check(Object.values(grants).every(value => typeof value === 'boolean'));
   // Match ToolsetIdSchema's logical ids without pulling the SDK into a standalone starter.
   for (const data of [operation, host]) {
-    check(typeof data.id === 'string' && data.id.length <= 128 && /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/u.test(data.id)
+    check(logicalId(data.id)
       && binding.location.includes(data.location) && binding.protocol.includes(data.protocol)
       && binding.custody.includes(data.custody) && binding.effect.includes(data.effect));
   }
   check(recoveries.includes(recovery) && sources.includes(source)
     && typeof enabled === 'boolean' && typeof available === 'boolean');
-  const environment = requirements(host.environment);
-  const required = requirements(operation.needs);
+  const environment = values(host.environment, value => dependencies.includes(value));
+  const required = values(operation.needs, value => dependencies.includes(value));
   if (protocol === 'cli') required.add('cli');
   const needs = [...required];
 

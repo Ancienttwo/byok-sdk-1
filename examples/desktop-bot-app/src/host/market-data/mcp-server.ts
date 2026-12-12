@@ -1,9 +1,13 @@
 import { McpServerToolError, serveMcpOverStdio, type McpServerToolCall } from '@byok-sdk/client/mcp-server';
 import { callMarketTool, MARKET_TOOL_CATALOG, marketWidgetPointer } from '@byok-sdk/market-data';
+import { declareTraits } from '../../../extensions/preview.ts';
 import type { ProductReservedToolsetSpec } from '../permissions/types.ts';
 import { MARKET_DATA_TOOLSET_ID } from './identity.ts';
 
 export const MARKET_DATA_MCP_COMMAND = 'byok-desktop-market-data-mcp';
+export const marketDataTraits = declareTraits({
+  id: MARKET_DATA_TOOLSET_ID, mcpToolset: MARKET_TOOL_CATALOG.map(tool => tool.name),
+});
 
 // Leave room for the client event envelope under the observation index's 64 KiB cap.
 const MAX_RESULT_BYTES = 60 * 1024;
@@ -11,20 +15,20 @@ const utf8 = new TextEncoder();
 
 export function marketDataToolset(command: string, args: readonly string[]): ProductReservedToolsetSpec {
   return {
-    id: MARKET_DATA_TOOLSET_ID,
+    id: marketDataTraits.id,
     label: 'Market data',
     description: 'Look up stock and fund prices, price history, and market indexes.',
     attachment: 'selectable',
     defaultSelected: true,
     allowWithoutAsking: true,
     config: { exposure: 'direct', mcpServers: {
-      [MARKET_DATA_TOOLSET_ID]: { command, args: [...args, MARKET_DATA_MCP_COMMAND], approveTools: MARKET_TOOL_CATALOG.map(tool => tool.name) },
+      [marketDataTraits.id]: { command, args: [...args, MARKET_DATA_MCP_COMMAND], approveTools: marketDataTraits.mcpToolset.map(tool => tool.id) },
     } },
   };
 }
 
-export const marketSnapshotSources = MARKET_TOOL_CATALOG.filter(tool => marketWidgetPointer(tool.name)).map(({ name }) => ({
-  toolsetId: MARKET_DATA_TOOLSET_ID, server: MARKET_DATA_TOOLSET_ID, tool: name,
+export const marketSnapshotSources = marketDataTraits.mcpToolset.filter(tool => marketWidgetPointer(tool.id)).map(({ id }) => ({
+  toolsetId: marketDataTraits.id, server: marketDataTraits.id, tool: id,
 }));
 
 const tools = MARKET_TOOL_CATALOG.map(tool => {
