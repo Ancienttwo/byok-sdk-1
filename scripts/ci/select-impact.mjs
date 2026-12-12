@@ -714,8 +714,14 @@ export function selectImpact(paths, context = {}) {
       continue;
     }
     // #2704: the committed-Turn wait shared by the bot-collaboration and desktop Host timing tests.
-    if (path === 'scripts/testing/host-turn.ts') {
+    if (path === 'scripts/testing/host-turn.ts' || path === 'examples/desktop-bot-app/src/test/host-turn.test-support.ts') {
       dirs.add('packages/bot-collaboration'); dirs.add('examples/desktop-bot-app'); continue;
+    }
+    if (path === 'scripts/testing/desktop/notion.test.ts') {
+      dirs.add('examples/desktop-bot-app'); families.add('desktop'); continue;
+    }
+    if (path.startsWith('examples/desktop-bot-app/src/test/market-data/')) {
+      dirs.add('packages/market-data'); dirs.add('examples/desktop-bot-app'); continue;
     }
     if (path === 'api-surface/entries.json') {
       for (const dir of changedApiOwners(context)) {
@@ -1001,7 +1007,7 @@ export function selectImpact(paths, context = {}) {
     if (/^examples\/desktop-bot-app\/scripts\/report-checks\/(?:[a-z-]+(?:\.test)?\.(?:ts|mjs)|scenarios\.json)$/.test(path)) { dirs.add(dir); continue; }
     if (/^examples\/service-upgrade\/(?:app-installer(?:\.test)?\.ts|upgrade-smoke\.mjs)$/.test(path)) { dirs.add(dir); continue; }
     if (path === 'examples/desktop-bot-app/scripts/package/appimage-runtime-notice.txt') { dirs.add(dir); continue; }
-    if (/^examples\/desktop-bot-app\/(?:brand\.config\.ts|extensions\/(?:host\.ts|packaging\.mjs)|src\/renderer\/index\.html|src\/host\/browser\/viewer\.html|src\/renderer\/(?:[^/]+\/)*[^/]+\.css|assets\/tray\/(?:[A-Za-z0-9@-]+\.png|trayTemplate\.svg)|electron-builder\.config\.mjs|scripts\/package\/[a-z0-9-]+(?:\.test)?\.(?:mjs|ts|plist))$/.test(path)) { dirs.add(dir); continue; }
+    if (/^examples\/desktop-bot-app\/(?:brand\.config\.ts|extensions\/(?:host\.ts|packaging\.mjs|inspect\.ts|(?:starter|preview)(?:\.test)?\.ts)|src\/renderer\/index\.html|src\/host\/browser\/viewer\.html|src\/renderer\/(?:[^/]+\/)*[^/]+\.css|assets\/tray\/(?:[A-Za-z0-9@-]+\.png|trayTemplate\.svg)|electron-builder\.config\.mjs|scripts\/package\/[a-z0-9-]+(?:\.test)?\.(?:mjs|ts|plist))$/.test(path)) { dirs.add(dir); continue; }
     if (path === 'packages/client/src/__tests__/fixtures/native-sessions/pi-1.5.0.jsonl') {
       dirs.add('packages/client'); continue;
     }

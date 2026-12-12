@@ -138,8 +138,13 @@ test('shared device credential fixtures select client consumers and native smoke
     const families = ['execution-recovery-native', 'service-upgrade-smoke', 'windows-client'];
     assert.deepEqual(families.filter(id => selectImpact([path]).families.includes(id)), families);
   }
-  const hostTurn = selectImpact(['scripts/testing/host-turn.ts']).dirs;
-  for (const dir of ['packages/bot-collaboration', 'examples/desktop-bot-app']) assert.ok(hostTurn.includes(dir), dir);
+  for (const path of ['scripts/testing/host-turn.ts', 'examples/desktop-bot-app/src/test/host-turn.test-support.ts']) {
+    const hostTurn = selectImpact([path]).dirs;
+    for (const dir of ['packages/bot-collaboration', 'examples/desktop-bot-app']) assert.ok(hostTurn.includes(dir), dir);
+  }
+  const fixtures = selectImpact(['examples/desktop-bot-app/src/test/market-data/market-fetch.ts']).dirs;
+  for (const dir of ['packages/market-data', 'examples/desktop-bot-app']) assert.ok(fixtures.includes(dir), dir);
+  assert.ok(selectImpact(['scripts/testing/desktop/notion.test.ts']).families.includes('desktop'));
   assert.throws(() => selectImpact(['scripts/testing/unreviewed-backend.mjs']), /Reviewed CI mapping required/);
 });
 
@@ -430,7 +435,7 @@ test('a platform family is selected only by a path it owns', () => {
   assert.throws(() => selectImpact(['examples/desktop-bot-app/assets/tray/other.svg']), /mapping/i);
   assert.throws(() => selectImpact(['examples/desktop-bot-app/assets/logo.png']), /mapping/i);
   // #1811: the packaging scripts and configuration select the desktop example.
-  for (const path of ['extensions/host.ts', 'extensions/packaging.mjs', 'scripts/package/bundle-host.mjs', 'scripts/package/smoke-host.ts', 'scripts/package/entitlements-mac.plist', 'scripts/package/license-gate.test.mjs', 'electron-builder.config.mjs']) {
+  for (const path of ['extensions/host.ts', 'extensions/packaging.mjs', 'extensions/inspect.ts', 'extensions/starter.ts', 'extensions/starter.test.ts', 'extensions/preview.ts', 'extensions/preview.test.ts', 'scripts/package/bundle-host.mjs', 'scripts/package/smoke-host.ts', 'scripts/package/entitlements-mac.plist', 'scripts/package/license-gate.test.mjs', 'electron-builder.config.mjs']) {
     assert.ok(selectImpact([`examples/desktop-bot-app/${path}`]).families.includes('desktop'), path);
   }
   assert.throws(() => selectImpact(['examples/desktop-bot-app/extensions/other.ts']), /mapping/i);
