@@ -679,6 +679,11 @@ export async function composeHost(options: HostCompositionOptions): Promise<Comp
     await started.pairEmbedded(server);
     await started.start();
     const { google: googleConfig, microsoft: microsoftConfig } = options;
+    const productHash = createHash('sha256').update(options.productId).digest('hex');
+    const secrets = platformSecretStore<string>({
+      nativeAssetRoot: hosting?.daemon.nativeAssetRoot,
+      ...(macosKeychainPath === undefined ? {} : { macosKeychainPath }),
+    });
     domains = await composeDomains({
       daemon: started, daemonConfig, adapters, runtime, offerOptions: { bind: offerOptions.bind },
       touchedFiles: { bind: touchedFiles.bind },
@@ -703,13 +708,12 @@ export async function composeHost(options: HostCompositionOptions): Promise<Comp
       ...(options.readNotionPageArtifact === undefined ? {} : { readPage: options.readNotionPageArtifact }),
       openUrl: openNotionUrl,
       onAuth: auth => options.onEvent?.({ event: 'notion.auth', auth }),
+    }, {
+      secrets,
+      credentialName: `wechat-ilink-${productHash}`,
+      onAuth: auth => options.onEvent?.({ event: 'wechat.auth', auth }),
     }, store => {
       if (!googleConfig && !microsoftConfig) return {};
-      const secrets = platformSecretStore<string>({
-        nativeAssetRoot: hosting?.daemon.nativeAssetRoot,
-        ...(macosKeychainPath === undefined ? {} : { macosKeychainPath }),
-      });
-      const productHash = createHash('sha256').update(options.productId).digest('hex');
       const renderPdf = (html: string) => renderDrivePdf(effectsTools, html);
       const common = { secrets, store, shutdownSignal: shutdown.signal, changed };
       const google = googleConfig && new GoogleConnection({
