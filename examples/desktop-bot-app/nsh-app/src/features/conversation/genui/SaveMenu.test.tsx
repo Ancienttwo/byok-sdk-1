@@ -1,4 +1,5 @@
 import { describe, expect, open, test, type App } from "nsh/test";
+import { CLI_CONNECTOR_SAVE_PENDING } from "../../../../../src/bridge/domains/cli-connectors.ts";
 import { mainThread } from "../../threads/testkit.ts";
 import { READY } from "./fixtures.ts";
 
@@ -20,7 +21,7 @@ interface Connected {
 }
 
 /** Copies the Host already holds when the report opens (for example saved by the Bot's switch), by service. */
-type Held = { notion?: boolean; feishu?: boolean };
+type Held = { notion?: boolean; feishu?: boolean; pending?: boolean; loseReceipt?: boolean };
 
 /** A started shell whose Host runs, with one report in the Bot's main thread and the given services connected. */
 function saveShell(calls: Call[], connected: Connected, held: Held) {
@@ -50,12 +51,17 @@ function saveShell(calls: Call[], connected: Connected, held: Held) {
         if (method === "feishu.view") return { state: connected.feishu ? "connected" : "none" };
         if (method === "dingtalk.view") return { state: connected.dingtalk ? "connected" : "none" };
         if (method === "notion.saved") return held.notion ? [notionPage] : [];
+        if (method === "feishu.saved" && held.pending) throw new Error(CLI_CONNECTOR_SAVE_PENDING);
         if (method === "feishu.saved") return held.feishu ? feishuDoc : null;
         if (method === "notion.save") {
           held.notion = true;
           return notionPage;
         }
         if (method === "feishu.save") {
+          if (held.loseReceipt) {
+            held.pending = true;
+            throw new Error(CLI_CONNECTOR_SAVE_PENDING);
+          }
           held.feishu = true;
           return feishuDoc;
         }
@@ -129,6 +135,28 @@ describe("a report's 存到… menu (#3062)", () => {
     await app.press("id:report-save-onedrive");
     await app.waitUntil(() => saves(calls).length === 1);
     expect(saves(calls)[0]!.params.target).toMatchObject({ kind: "report_table", key: READY.item.key, rev: READY.read!.rev });
+  });
+
+  test("a pending Bot save is not offered for opening or writing again", async () => {
+    const calls: Call[] = [];
+    const app = await openReport({ feishu: true }, calls, { pending: true });
+    await app.press("id:report-save");
+    await app.waitFor("id:report-save-feishu-pending");
+    await app.press("id:report-save-feishu-pending");
+    await app.waitFor("id:report-save-error");
+    expect(saves(calls)).toEqual([]);
+  });
+
+  test("a lost manual receipt refreshes the menu without another save", async () => {
+    const calls: Call[] = [];
+    const app = await openReport({ feishu: true }, calls, { loseReceipt: true });
+    await app.press("id:report-save");
+    await app.waitFor("id:report-save-feishu");
+    await app.press("id:report-save-feishu");
+    await app.waitFor("id:report-save-error");
+    await app.press("id:report-save");
+    await app.waitFor("id:report-save-feishu-pending");
+    expect(saves(calls)).toHaveLength(1);
   });
 
   test("no button while no service is connected", async () => {

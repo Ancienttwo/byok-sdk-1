@@ -1,6 +1,7 @@
 import { cleanup, resource, Scroll, signal, Text, View, type JSX } from "nsh";
 import { GenUiItem, type RendererSource } from "gen-ui";
 import brand from "../../../../../brand.config.ts";
+import { CLI_CONNECTOR_MISSING, CLI_CONNECTOR_SAVE_PENDING } from "../../../../../src/bridge/domains/cli-connectors.ts";
 import type { ReportSurfaceRead } from "../../../../../src/host/genui/wire.ts";
 import { appLocale, priceConventionOverride, t } from "../../../i18n.ts";
 import {
@@ -143,7 +144,13 @@ function ReportActions(props: { botId: string; itemKey: string; read: ReportSurf
   const status = (): { testID: string; text: string } | null => {
     const failed = saveFailed();
     if (failed !== null) {
-      return { testID: "report-save-error", text: t("save.failed", { service: t(`connectors.${failed.service}Title`), reason: failed.reason }) };
+      const service = t(`connectors.${failed.service}Title`);
+      const cli = failed.service === "feishu" || failed.service === "dingtalk";
+      if (cli && failed.reason === CLI_CONNECTOR_SAVE_PENDING) {
+        return { testID: "report-save-error", text: t("save.pending", { service }) };
+      }
+      const reason = cli && failed.reason === CLI_CONNECTOR_MISSING ? t("save.cliMissing") : failed.reason;
+      return { testID: "report-save-error", text: t("save.failed", { service, reason }) };
     }
     const printed = props.tab === "report" ? printing.result() : null;
     if (printed !== null) return { testID: "report-print-status", text: printText(printed) };

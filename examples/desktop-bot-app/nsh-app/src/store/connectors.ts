@@ -367,8 +367,12 @@ export async function saveToNotion(botId: string, key: string): Promise<void> {
 export async function saveToCliConnector(
   id: CliConnectorId, botId: string, key: string, rev: number, document: { title: string; markdown: string },
 ): Promise<void> {
-  await bridge.call(`${id}.save`, { artifactId: `${botId}/${key}`, format: "markdown", title: document.title, content: document.markdown, rev });
-  remoteSavedReloadSignal.update((n) => n + 1);
+  try {
+    await bridge.call(`${id}.save`, { artifactId: `${botId}/${key}`, format: "markdown", title: document.title, content: document.markdown, rev });
+  } finally {
+    // A failed first save can leave a pending copy. Refresh before offering another write.
+    remoteSavedReloadSignal.update((n) => n + 1);
+  }
 }
 
 /**

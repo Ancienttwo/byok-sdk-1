@@ -1,6 +1,6 @@
 import { signal } from "nsh";
 import type { DriveSaveTarget } from "../../../../../src/bridge/domains/drive.ts";
-import type { CliConnectorId } from "../../../../../src/bridge/domains/cli-connectors.ts";
+import { CLI_CONNECTOR_SAVE_PENDING, type CliConnectorId } from "../../../../../src/bridge/domains/cli-connectors.ts";
 import type { ReportSurfaceRead } from "../../../../../src/host/genui/wire.ts";
 import { reportMarkdown } from "../../../../../src/widgets/report-markdown.ts";
 import { t } from "../../../i18n.ts";
@@ -39,6 +39,7 @@ interface SaveEntry {
   readonly connected: () => boolean;
   /** The copy at this rev or newer, with where it opens; null when there is none yet or it is older. */
   readonly current: () => { url: string | null } | null;
+  readonly pending?: () => boolean;
   readonly save: () => Promise<unknown>;
 }
 
@@ -67,7 +68,11 @@ export function SaveMenu(props: {
   const cli = (id: CliConnectorId): SaveEntry => ({
     service: id,
     connected: () => cliConnectorConnected(id),
-    current: () => atRev(cliCopies[id]() ?? undefined),
+    current: () => cliCopies[id].error() === undefined ? atRev(cliCopies[id]() ?? undefined) : null,
+    pending: () => {
+      const error = cliCopies[id].error();
+      return error instanceof Error && error.message === CLI_CONNECTOR_SAVE_PENDING;
+    },
     save: () => saveToCliConnector(id, props.botId, props.itemKey, rev(), reportMarkdown({ spec: props.read.spec })),
   });
   const entries = (): readonly SaveEntry[] => [
@@ -98,6 +103,10 @@ export function SaveMenu(props: {
   ];
   const shown = () => entries().filter((entry) => entry.connected());
   const press = async (entry: SaveEntry) => {
+    if (entry.pending?.()) {
+      props.onFailed({ service: entry.service, reason: CLI_CONNECTOR_SAVE_PENDING });
+      return;
+    }
     const copy = entry.current();
     if (copy?.url) return void openExternalUrlOnDomains(copy.url, COPY_DOMAINS[entry.service]);
     saving.set(true);
@@ -124,14 +133,14 @@ export function SaveMenu(props: {
         <Each of={shown()} key={(entry) => entry.service}>
           {(entry) => (
             <DropdownMenuItem
-              testID={`${props.testID}-${entry().service}${entry().current() === null ? "" : "-open"}`}
+              testID={`${props.testID}-${entry().service}${entry().pending?.() ? "-pending" : entry().current() === null ? "" : "-open"}`}
               leading={<ConnectorMark connector={entry().service} size="xs" />}
               trailingIcon={entry().current() === null ? undefined : "check"}
-              accessibilityLabel={t(entry().current() === null ? "save.toService" : "save.openIn", { service: t(`connectors.${entry().service}Title`) })}
+              accessibilityLabel={t(entry().pending?.() ? "save.check" : entry().current() === null ? "save.toService" : "save.openIn", { service: t(`connectors.${entry().service}Title`) })}
               disabled={saving()}
               onSelect={() => void press(entry())}
             >
-              {t(`connectors.${entry().service}Title`)}
+              {entry().pending?.() ? t("save.check", { service: t(`connectors.${entry().service}Title`) }) : t(`connectors.${entry().service}Title`)}
             </DropdownMenuItem>
           )}
         </Each>
