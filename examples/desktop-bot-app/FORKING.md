@@ -48,7 +48,7 @@ The UI reads only semantic theme tokens from `theme.cssVars` in `nsh-app/nsh.jso
 
 ### Product extensions and packaged assets
 
-Use [`extensions/host.ts`](extensions/host.ts) to supply the product's Host roles and composition. A custom `runArgvRole` handles only its own commands, returns an exit code on completion and returns `undefined` for the rest. Built-in commands run first. Use the `helperHost` executable and optional entry supplied to `createExtensions` for child commands. Choose either this factory or static composition fields. Keep the same role names and argument handling in development and in the Node single executable (SEA).
+Use [`extensions/host.ts`](extensions/host.ts) to supply the product's Host roles and composition. A custom `runArgvRole` handles only its own commands, returns an exit code on completion and returns `undefined` for the rest. Built-in commands run first. An unclaimed command exits with status 1. Start the supervised Host with no arguments. Use the `helperHost` executable and optional entry supplied to `createExtensions` for child commands. Choose either this factory or static composition fields. Keep the same role names and argument handling in development and in the Node single executable (SEA).
 
 A product that supplies spreadsheet tools can set `excludedCatalogSkills: ['xlsx']` in `brand.config.ts`. This removes the skill from the catalog and its install commands. It leaves previously installed skills, user imports and tool approvals alone.
 

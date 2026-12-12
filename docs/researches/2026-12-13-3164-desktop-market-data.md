@@ -97,3 +97,22 @@ Values are medians with the observed minimum and maximum in parentheses. All 21 
 daemon readiness with the expected rows. The later medians were higher and the ranges overlap on
 this shared runner. These samples establish a baseline only. They exclude native shell startup,
 packaging, external services and end-to-end first-task latency.
+
+## Packaged role check
+
+With the integrated sources at `23ca9d152`, copy the app into a disposable SDK checkout with
+its built packages. Run `buildHostExecutable` on `src/host/supervise.ts` for each format, then repeat
+with only `extensions/host.ts` replaced by `export default {};`. Start each output with a fresh
+home and the `byok-desktop-market-data-mcp` argument. Send MCP `initialize`,
+`notifications/initialized` and `tools/list` on stdio, then close stdin.
+
+| Linux x86-64, Node 24.22.3 | Reference bytes | Omitted bytes | Reference tools / exit | Omitted tools / exit |
+| --- | ---: | ---: | ---: | ---: |
+| CJS | 35,799,972 | 35,537,798 | 9 / 0 | 0 / 1 |
+| SEA | 162,860,224 | 162,598,080 | 9 / 0 | 0 / 1 |
+
+Both build graphs fell from 3,677 to 3,664 inputs. The reference includes the market package,
+identity and MCP server. The omitted build includes none of them and rejects the retired command
+without entering supervision. These sizes cover the Host executable only. Roll back by restoring
+the three product registrations together and reviewing existing Bot selections before enabling
+them again. The comparison exercises discovery offline and excludes provider data and installers.

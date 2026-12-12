@@ -4138,7 +4138,8 @@ The skill seam per runtime is in the
 **Desktop composition today.** The example starts with a product-owned
 [`extensions/host.ts`](../examples/desktop-bot-app/extensions/host.ts). Its
 [launcher](../examples/desktop-bot-app/src/host/launch.ts) checks built-in
-commands before custom argv roles. A product can provide static composition
+commands before custom argv roles. Only an empty argument list starts the
+supervisor. An unclaimed command exits with status 1. A product can provide static composition
 fields or a `createExtensions` factory. The reference product supplies its
 market-data declaration, stdio role and trusted widget sources together.
 A fork can omit all three by exporting an empty object. On startup a
