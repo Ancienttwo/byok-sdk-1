@@ -6,14 +6,16 @@
 
 ## 0.53 范围建议
 
-以下为发布建议，尚未指定发布提交。以 [main `611355ae3`](https://github.com/aimpact-inc/byok-sdk/commit/611355ae3dd46bf2210d2bebf31106da9eae0b17) 为基线，[下一版升级片段](releases/README.md#next-release-files)共 32 项，其中 23 项标为 breaking、9 项为 additive。计数按清单条目，未计入在审 PR。候选提交变动时重新统计。
+**建议 0.53.0 交付桌面接入所需的三条线。** 由 [#3163](https://github.com/aimpact-inc/byok-sdk/issues/3163) 统一集成，[#3164](https://github.com/aimpact-inc/byok-sdk/issues/3164) 交付可省略的行情工具，[#3165](https://github.com/aimpact-inc/byok-sdk/issues/3165) 交付 Host 装配、打包及 AiphaBee 接入演练。[#3166](https://github.com/aimpact-inc/byok-sdk/issues/3166) 的开发套件和 [#3167](https://github.com/aimpact-inc/byok-sdk/issues/3167) 的双 Host 验证放在发版后。两条后续线现在可以准备样本，发现会迫使下游再改接口或存储的需求时，在冻结前交给 #3163 决定。
+
+尚未指定发布提交。以 [main `611355ae3`](https://github.com/aimpact-inc/byok-sdk/commit/611355ae3dd46bf2210d2bebf31106da9eae0b17) 为基线，[下一版升级片段](releases/README.md#next-release-files)共 32 项，其中 23 项标为 breaking、9 项为 additive。计数按清单条目，未计入在审 PR。候选提交变动时重新统计。
 
 | 优先级 | 建议范围 | 交付判断 |
 | --- | --- | --- |
 | 必须一起定稿 | 桌面 Host、原生 shell、Bridge 和权限文件，K8 与线程协议，任务时间线与审批 API，报告和行情数据结构，AiphaBee 实际使用的扩展入口 | 从 0.52.0 到同一个候选提交只有一份差异清单。首次接入后无需再为本轮重构改必填字段、换包或重建库 |
 | 建议保留已合入的功能 | Bot 创建确认卡、群组话题和决策、继续追问和结果提醒、用户 MCP 连接、9 个本机行情工具、报告与网页成果、人工保存和按 Bot 授权的连接器 | 按实际可用平台和账号分别回归。验证行情开关、撤销和换账号。未知写入结果无法核对的路径需保留人工确认，微信推送继续标注试用 |
 | 在审，建议在同一候选内解决 | [#3154](https://github.com/aimpact-inc/byok-sdk/pull/3154) 移除跨 Bot 委派、保留线程续做，[#3156](https://github.com/aimpact-inc/byok-sdk/pull/3156) 持久化话题决策和涉及文件，[#3124](https://github.com/aimpact-inc/byok-sdk/pull/3124) 统一 gen-ui、fin-ui 和报告存储 | 三项都会影响下游协议或存储。先集成再冻结。若有功能延期，须确认后补时仍兼容。需要下游再次破坏性切换的事项在冻结前解决 |
-| 首选小改动 | 用现有 `extensions/host.ts` 支持产品省略行情，验证金融、Excel 和账号适配。若确需改变 Host 扩展上下文或资源声明格式，在冻结前一并确定 | 只纳入有真实消费者和回归证据的最小入口。若完整拆包可在固定接口后完成，移到后续迭代 |
+| 桌面装配 | 用现有 `extensions/host.ts` 支持产品省略行情，验证金融、Excel 和账号适配。若确需改变 Host 扩展上下文或资源声明格式，在冻结前一并确定 | 原生打包和开发模式都通过。同一份产品配置无需修改 Host 启动、打包及许可脚本。完整拆包可在固定入口后继续 |
 | 延后 | 完整扩展开发套件、通用回执表、动态插件加载、手机完整客户端、托管生产部署、跨 Host 迁移 | 后续优先兼容新增。公开插件 API 需独立作者试用后再定，不为未来功能预留空字段或通用表 |
 
 ### AiphaBee 一次接入清单
@@ -33,11 +35,11 @@
 
 ### 发布前的集成与验收
 
-1. **合并接口差异。** 在临时仓库用 `git merge-tree` 对比在审提交。#3156（`372e5f74e`）已包含 #3154（`e976a82d1`）。与 #3124（`99f4c7512`）试合并，冲突在 `src/host/conversation/view.ts`、`src/host/store/store.ts`、`src/host/widgets/widgets.test.ts`，均在桌面示例。按 #3154 → #3156 → #3124 的依赖顺序核对最新提交。保留话题表和报告转换语义，重新生成 API 与 Bridge 契约。此处只记录静态试合并结果。
+1. **合并接口差异。** 在临时仓库用 `git merge-tree` 对比在审提交。#3156（`372e5f74e`）已包含 #3154（`e976a82d1`）。与 #3124（`99f4c7512`）试合并，冲突在 `src/host/conversation/view.ts`、`src/host/store/store.ts`、`src/host/widgets/widgets.test.ts`，均在桌面示例。建议按 #3154 → #3156 → #3124 的顺序集成，合并前复查各分支。保留话题表和报告转换语义，重新生成 API 与 Bridge 契约。此处只记录静态试合并结果。
 2. **决定旧数据的去向。** [当前 Host](../examples/desktop-bot-app/src/host/store/fixtures/README.md)拒读 15。[#3124 的转换说明](https://github.com/aimpact-inc/byok-sdk/blob/99f4c751275f518d9dfa6138c0c2890eb6188890/docs/releases/next/2975.md)只覆盖 17 → 18。对可重新初始化的预发布环境，按原规则先停止工作、备份，再由用户确认 Start fresh，一次创建最终格式，重新配对。需保留数据的安装必须先验证从 15 直接导入或转换的方案。没有证据时阻止该类升级，保留原版和原库。不能把重新初始化称为无损迁移。
 3. **核对不可逆影响。** 对 17 样本逐项记录原件、成功转换、占位、未导入的报告和缺失回执。没有回执的远端成果先对账，不能因重启重复创建。验证备份可恢复，并用原版本及匹配的原库、权限文件和账本演练回退。已写入远端的内容需另行核对。
 4. **在冻结候选上验证。** 复跑 [#3144](https://github.com/aimpact-inc/byok-sdk/issues/3144) 的真实追问检查，按 [#3146](https://github.com/aimpact-inc/byok-sdk/pull/3146) 的方法分别测 Claude Code 与 Codex，各 4 次英文、4 次简中。普通追问零拒绝、每个合格回合一份回报，首次成稿与第二轮原位编辑每引擎各至少 7/8。记录 [#3147](https://github.com/aimpact-inc/byok-sdk/issues/3147) 和 [#3148](https://github.com/aimpact-inc/byok-sdk/issues/3148) 对最终样本的影响。
-5. **一次交付。** 单一集成负责人汇总候选 SHA、包清单、API 差异、版本矩阵、数据处置与回滚证据。若 #3124 合入，把升级片段里的 17 标为预发布输入、18 标为最终目标，同步更新锚点和清单。执行仓库要求的构建、类型、测试、API、版本、升级清单、打包及下游验证。后续涉及必填项、表结构或行为不兼容的改动使原验收失效。按[发布流程](releases/README.md)审批 SDK，随后 AiphaBee 锁定正式版并核对与已验候选一致。
+5. **一次交付。** 单一集成负责人汇总候选 SHA、包清单、API 差异、版本矩阵、数据处置与回滚证据。若 #3124 合入，把升级片段里的 17 标为预发布输入、18 标为最终目标，同步更新锚点和清单。执行仓库要求的构建、类型、测试、API、版本、升级清单、打包及下游验证。用已组装升级清单的候选包运行 [`byok-agent upgrade check --from 0.52.0 --json`](upgrade-manifest.md)，逐条核对破坏性变更和生成的 `host-upgrade-0.53.0.md`。后续涉及必填项、表结构或行为不兼容的改动使原验收失效。按[发布流程](releases/README.md)审批 SDK，随后 AiphaBee 锁定正式版并核对与已验候选一致。
 
 **冻结后允许的变更。** 可以增加有安全默认值的可选能力、修复内部实现、补充文档和工具。验证方式是让已接入的 AiphaBee 在不改调用代码、不重写配置、不换库的情况下通过同一批测试。新增必填参数、删除导出、改变授权默认值、使已写数据无法读取，均须重新评估发版范围。一个版本号本身无法保证行为兼容。
 
@@ -45,13 +47,15 @@
 
 子任务在 [#3161](https://github.com/aimpact-inc/byok-sdk/issues/3161) 下跟踪。以下按交付物分工，已有 Issue 和 PR 直接复用。影响 0.53 的接口决策提前处理，季度排期决定验证深度。每条线先交付最小用例和契约差异，再交付实现与回退证据。
 
-| 工作 | 可独立开始 | 汇合条件与负责范围 |
+| 负责人和阶段 | 可独立开始 | 汇合条件与负责范围 |
 | --- | --- | --- |
-| 版本集成与下游升级 | 锁定发版基线，列出下游 imports、旧库样本、Bridge 快照和包依赖 | 统一维护最终 API 清单、存储版本、契约生成与回退说明。其余线提交需求和样本，避免并行确定不同的版本号 |
-| 桌面装配与打包 | 对照默认和无行情产品，盘点 SEA 重入、Wasm、许可证与翻译 | 负责 `launch.ts`、`extensions/host.ts` 和打包入口。与下游共同验证角色顺序和构建产物 |
-| Bot、报告与数据 | 复用 #3154、#3156、#3124 和 #3144，分开准备话题、报告、回执和追问样本 | 由集成线统一处理共享的 `store.ts`、视图和契约冲突，按完整样本回归 |
-| Connector 与 CLI | 模拟飞书、钉钉和保存后失联。先测手动与自动保存 | 核对现有三类存储。对可靠性必需的新增持久字段在冻结前决策。暂缓通用表迁移 |
-| 扩展开发工具与两种 Host | 同一只读业务声明、两组权限样本、设备能力不足样本和模拟 CRM | 复用前面验证过的装配及操作。分别交付托管调度与个人产品连接的结果。独立作者复现后再决定公开 API |
+| [#3163](https://github.com/aimpact-inc/byok-sdk/issues/3163) · 0.53 集成 | 锁定发版基线，列出下游 imports、旧库样本、Bridge 快照和包依赖 | 负责最终版本、API 与升级清单。统一处理 #3154、#3156、#3124 在存储、视图和生成契约上的交集。汇总 #3144 追问、话题、报告和回执证据 |
+| [#3164](https://github.com/aimpact-inc/byok-sdk/issues/3164) · 0.53 桌面装配 | 对照默认和无行情产品，盘点注册、设置、翻译和已保存的工具选择 | 负责行情声明、命令和面板。若本地化展示需要调整 `LockedToolsetView`，在 Bridge 31 冻结前交 #3163 合并 |
+| [#3165](https://github.com/aimpact-inc/byok-sdk/issues/3165) · 0.53 打包和下游 | 盘点 SEA 重入、Wasm、许可证和下游手改点。只读核对回执表 | 与 #3164 共用一份 `extensions/host.ts` 样例和角色顺序。打包脚本由本线处理。用 #3163 的同一候选验证 AiphaBee、升级和回退 |
+| [#3166](https://github.com/aimpact-inc/byok-sdk/issues/3166) · 发版后扩展开发套件 | 模拟飞书、钉钉和保存后失联，准备手动与自动用例 | 消费 #3164 和 #3165 的入口。验证声明、授权、环境检查及写入恢复。优先复用现有回执和队列 |
+| [#3167](https://github.com/aimpact-inc/byok-sdk/issues/3167) · 发版后双 Host 验证 | 准备两组租户、设备能力不足样本和模拟 CRM | 使用 #3166 提供的同一只读业务声明，分别交付托管调度与个人产品连接的结果。独立作者复现后再决定公开 API |
+
+**并行约束。** 0.53 的桌面装配和打包线不迁移 SQLite。W3 记录回执的现状与缺口。若实际用户场景需要新增持久状态，统一交由 #3163 在本次冻结前评估。对 #3166 的环境要求，执行位置、传输协议和渲染依赖分开验证。
 
 ## 三方基线
 
@@ -104,7 +108,7 @@
 
 ## 第一项实验与测量
 
-**先验证装配。** 用同一提交分别构建默认产品和无行情产品，比较启动命令、工具注册、设置页、任务输入、产物依赖和实际结果。无行情产品不应加载行情模块或响应其专用命令。用已有选择的存储副本验证停用和恢复，逐项确认默认值、已关闭的选项、旧成果和需要行情的未完成任务。
+**先验证装配。** 用同一提交分别构建默认产品和无行情产品，比较启动命令、工具注册、设置页、任务输入、产物依赖和实际结果。无行情产品不应加载行情模块或响应其专用命令，工具面板不再判断行情专用 ID。分别使用空库和已在 `bots.toolsets` 中写入行情 ID 的库，验证普通任务及保存设置仍能完成。只有实际依赖行情的工作才提示缺失。恢复扩展后核对已关闭选项和旧成果。
 
 **再验证保存。** 保留 [HostStore](../examples/desktop-bot-app/src/host/store/store.ts) 中 Drive 与 OneDrive 的 `artifact_saves`、飞书与钉钉的 `cli_artifact_saves`、Notion 的 `notion_saves`。对照 [CLI 保存](../examples/desktop-bot-app/src/host/cli-connectors/service.ts)在远端返回后才写回执的顺序，按 [ADR-0087](adr/ADR-0087-connector-switches-act-by-themselves.md#recovery-check-for-downstream-extensions) 在模拟服务重放丢回执场景。只有现有结构无法表达经验证的业务要求时才评估存储变更。
 
