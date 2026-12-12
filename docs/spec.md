@@ -4139,10 +4139,19 @@ The skill seam per runtime is in the
 [`extensions/host.ts`](../examples/desktop-bot-app/extensions/host.ts). Its
 [launcher](../examples/desktop-bot-app/src/host/launch.ts) checks built-in
 commands before custom argv roles. A product can provide static composition
-fields or a `createExtensions` factory. The launcher still registers market
-data before the product toolsets. Deselecting it for one Bot leaves the
-service in the build. [#3161](https://github.com/aimpact-inc/byok-sdk/issues/3161)
-tracks independent product builds with and without this service.
+fields or a `createExtensions` factory. The reference product supplies its
+market-data declaration, stdio role and trusted widget sources together.
+A fork can omit all three by exporting an empty object. On startup a
+withdrawn product default is detached from active Bot choices before new
+work is scheduled. A previous opt-out survives restarts. Missing user
+tools still go through normal admission. An offer that already requires a
+specific toolset cannot substitute another one. See [#3164](https://github.com/aimpact-inc/byok-sdk/issues/3164).
+
+**Desktop packaging.** The product selects bundled skills and lists its
+private workspace packages and Rust Wasm inputs in the desktop
+[packaging configuration](../examples/desktop-bot-app/extensions/packaging.mjs)
+as described in [the fork guide](../examples/desktop-bot-app/FORKING.md).
+This configuration is reviewed at build time. It grants no task permission.
 
 **Host and device responsibilities.** Toolset IDs in a task identify
 requirements. They do not install a CLI, provide credentials or supply a
@@ -6737,7 +6746,16 @@ renderer draws the A2UI surfaces gen-ui projects for its catalogs.
 - **Store.** `store.sqlite` is schema 18: each `widgets` and `reports` row
   holds a gen-ui item record (`HostItemRecord`), and a report row also holds
   its spec. A schema-17 store migrates once at open; every earlier schema is
-  refused unchanged. The migration reads the schema-17 file through a snapshot
+  refused unchanged. For the 0.52.0 desktop store (schema 15), back up
+  with the old app first. Explicit **Start fresh** moves the old state
+  aside, including saved permissions, and starts directly on schema 18.
+  Reconnect the account and review permissions again. This path does not
+  import conversations or require an intermediate schema-17 install.
+  A schema-17 Notion or CLI receipt table with rows but no saved revision
+  causes precheck and open to refuse the upgrade. Losing a remote ID can
+  turn the next update into a second create. Keep the previous installation
+  and reconcile its receipts first.
+  The migration reads the schema-17 file through a snapshot
   copy, writes schema 18 to a temp file and renames it atomically, keeping the
   schema-17 file as `<store>.schema17`. Each row is built under the live item
   config, the one the Host admits and reads with (number check and `checkText`

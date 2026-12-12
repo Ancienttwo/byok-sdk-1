@@ -28,7 +28,7 @@ The renderer builds report print PDFs, so the Host only lists what is pending:
 
 Notion already builds page content from stored reports, and `reportMarkdown` (`src/widgets/report-markdown.ts`) builds Markdown directly from stored reports for Feishu and DingTalk without the renderer.
 
-- **Revision tracking (store schema 17).** Folded into unreleased Host store schema 17 (no version bump; start-fresh applies to older schemas under [ADR-0057 D9](./ADR-0057-bot-threads.md)):
+- **Revision tracking (store schema 17).** Introduced in pre-release schema 17. [ADR-0068 D7](./ADR-0068-gen-ui-a2ui.md#d7-host-store) covers the transition to schema 18.
   - `notion_saves` adds `rev INTEGER NOT NULL CHECK (rev >= 1)`.
   - `notion_account` keeps the app language sent with the last `notion.connect` (`{ locale: 'en' | 'zh' }`), which names the root page ("<Product> 作品" or "<Product> Artifacts"); `notion.save` takes no locale, so a save the Host starts by itself names it the same way.
   - `cli_artifact_saves` adds `rev INTEGER NOT NULL CHECK (rev >= 1)`.
@@ -40,7 +40,13 @@ Notion already builds page content from stored reports, and `reportMarkdown` (`s
 
 ### Recovery check for downstream extensions
 
-The [CLI service](../../examples/desktop-bot-app/src/host/cli-connectors/service.ts) records the remote ID after the vendor call returns. A failed call and an acknowledged write with a lost response can look identical locally. The queue's in-memory failure list alone cannot establish the remote outcome after restart.
+The [desktop store](../../examples/desktop-bot-app/src/host/store/store.ts) uses three forms of receipt. The following failure windows inform [#3166](https://github.com/aimpact-inc/byok-sdk/issues/3166). The packaging work in [#3165](https://github.com/aimpact-inc/byok-sdk/issues/3165) keeps these tables unchanged.
+
+| Receipt | Remote write before local commit | If the reply or local write is lost |
+| --- | --- | --- |
+| `artifact_saves` by service, Bot, artifact key and kind | [Drive](../../examples/desktop-bot-app/src/host/drive/service.ts) and [OneDrive](../../examples/desktop-bot-app/src/host/onedrive/service.ts) upload, validate the returned link, then call `recordArtifactSave`. | The previous ID or revision may be stale. A first upload has no saved ID. Verify the destination before a new upload. |
+| `cli_artifact_saves` by connector, account, artifact ID and format | The [CLI service](../../examples/desktop-bot-app/src/host/cli-connectors/service.ts) calls `document` or `upload` before `artifacts.put`. | With no ID a repeat can request another create. The queue's failure list is in memory and cannot establish the outcome after restart. |
+| `notion_saves` by Bot, artifact key and kind | [Notion](../../examples/desktop-bot-app/src/host/notion/service.ts) replaces content or creates a page before `setNotionSaved`. Folder and Bot page IDs are recorded separately. | An existing page may already have changed. A created page may lack a local mapping. Check the connected workspace and parent page before repeating. |
 
 For [#3161](https://github.com/aimpact-inc/byok-sdk/issues/3161), simulate a successful first create followed by a lost reply and a restart. Check the remote object count as well as the local receipt. When the provider can verify the account, destination and artifact revision, reconcile the existing object. Otherwise leave the result pending for the owner and withhold automatic replay. Repeat after an account change and revocation. This is an acceptance test for [ADR-0088 D3](ADR-0088-sdk-capability-extensions.md#d3-人与-bot-复用动作保留不同授权). Current queues have no general lost-reply guarantee.
 

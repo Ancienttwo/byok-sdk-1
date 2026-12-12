@@ -270,4 +270,3 @@ function translateFinance(args: FinanceModelArgs, rev: number): WidgetSubmission
 export function translateWidget(args: ModelArgs, rev: number): WidgetSubmission {
   return 'snapshotRef' in args ? translateFinance(args, rev) : translateBase(args);
 }
-
