@@ -70,6 +70,7 @@ import { lateWidgetRoute } from './widgets/service.ts';
 import type { SnapshotSource } from './widgets/snapshot.ts';
 import { localTool, ToolConnections } from './tools/connections.ts';
 import { catalogRuntimePath, catalogToolsRoot } from './tools/dependency-plan.ts';
+import { lateTaskFileSink, observeAdapterFiles } from './groups/touched-files.ts';
 
 export interface HostCompositionOptions {
   readonly productId: string;
@@ -571,6 +572,7 @@ export async function composeHost(options: HostCompositionOptions): Promise<Comp
   try {
     const launcher = launcherOf(hosting, options.hostStorageRoot, macosKeychainPath);
     const toolsRoot = catalogToolsRoot(options.hostStorageRoot);
+    const touchedFiles = lateTaskFileSink();
     const adapters = createRuntimeAdapters({
       ...hosting?.adapters,
       ...launcher,
@@ -580,7 +582,7 @@ export async function composeHost(options: HostCompositionOptions): Promise<Comp
         codex: { runtimeEnvironment: LOGIN_SHELL },
         agy: { runtimeEnvironment: LOGIN_SHELL },
       },
-    }).map(adapter => withCatalogTools(adapter, toolsRoot));
+    }).map(adapter => observeAdapterFiles(withCatalogTools(adapter, toolsRoot), touchedFiles.record));
     // ADR-057 D2: `main` answers with widgets, so render_widget counts as a read there (it only shows the
     // reply in this conversation). Report mutations stay writes.
     const widgetRules = options.widgetServer
@@ -687,6 +689,7 @@ export async function composeHost(options: HostCompositionOptions): Promise<Comp
     });
     domains = await composeDomains({
       daemon: started, daemonConfig, adapters, runtime, offerOptions: { bind: offerOptions.bind },
+      touchedFiles: { bind: touchedFiles.bind },
       shutdownSignal: shutdown.signal, server, storeDir: options.storeDir, hostStorageRoot: options.hostStorageRoot,
       ...(options.reportsDir === undefined ? {} : { reportsDir: options.reportsDir }),
       consumers: { bind: late.bind },

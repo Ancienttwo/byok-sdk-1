@@ -190,6 +190,7 @@ const NEW_SCHEMA = `CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT N
 CREATE TABLE entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT UNIQUE) STRICT;
 CREATE TABLE topics (id TEXT PRIMARY KEY, viewed INTEGER NOT NULL, budget INTEGER) STRICT;
 CREATE TABLE standing_rules (id TEXT PRIMARY KEY) STRICT;
+CREATE TABLE topic_decisions (id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics (id), at INTEGER NOT NULL) STRICT;
 CREATE TABLE widgets (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, anchor INTEGER NOT NULL, component TEXT NOT NULL, record TEXT NOT NULL, actions TEXT NOT NULL) STRICT;
 CREATE TABLE widget_actions (widget_id INTEGER NOT NULL REFERENCES widgets (id), action TEXT NOT NULL, action_key TEXT NOT NULL REFERENCES entries (action_id), PRIMARY KEY (widget_id, action)) STRICT;
 CREATE TABLE reports (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, anchor INTEGER NOT NULL, spec TEXT NOT NULL, record TEXT NOT NULL) STRICT;${RECEIPTS}`;
@@ -224,7 +225,9 @@ describe('migrateHostStore', () => {
       CREATE TABLE notion_saves (bot_id TEXT NOT NULL, artifact_key TEXT NOT NULL, kind TEXT NOT NULL, page_id TEXT NOT NULL, PRIMARY KEY (bot_id, artifact_key, kind)) STRICT;
       CREATE TABLE cli_artifact_saves (connector TEXT NOT NULL, account TEXT NOT NULL, artifact_id TEXT NOT NULL, format TEXT NOT NULL, remote_id TEXT NOT NULL, PRIMARY KEY (connector, account, artifact_id, format)) STRICT;
       INSERT INTO notion_saves VALUES ('b', 'r9', 'report', 'n9');
-      INSERT INTO cli_artifact_saves VALUES ('feishu', 'me', 'b/r9', 'markdown', 'x9'), ('dingtalk', 'me', 'b/g1', 'markdown', 'x1');`);
+      INSERT INTO cli_artifact_saves VALUES ('feishu', 'me', 'b/r9', 'markdown', 'x9'), ('dingtalk', 'me', 'b/g1', 'markdown', 'x1');
+      CREATE TABLE topic_decisions (id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics (id), at INTEGER NOT NULL) STRICT;
+      INSERT INTO topic_decisions VALUES ('q1', 't1', 7); INSERT INTO meta VALUES ('conflict_check_topic:t1', 5);`);
     expect(existsSync(`${file}-wal`)).toBe(true);
     const logged: unknown[][] = [];
     const log = console.error;
@@ -238,12 +241,13 @@ describe('migrateHostStore', () => {
     expect(String(logged[0]![0]).includes('dropped 3 Notion, 飞书 and 钉钉 save receipts')).toBe(true);
     const migrated = new DatabaseSync(file, { readOnly: true });
     try {
-      expect(migrated.prepare(`SELECT key, value FROM meta ORDER BY key`).all()).toEqual([{ key: 'schema', value: 18 }, { key: 'widget_seq', value: 1 }]);
+      expect(migrated.prepare(`SELECT key, value FROM meta ORDER BY key`).all()).toEqual([{ key: 'conflict_check_topic:t1', value: 5 }, { key: 'schema', value: 18 }, { key: 'widget_seq', value: 1 }]);
       expect(migrated.prepare(`SELECT name, seq FROM sqlite_sequence`).all()).toEqual([{ name: 'entries', seq: 2 }]);
       expect(migrated.prepare(`SELECT component FROM widgets`).all()).toEqual([{ component: finance.component }]);
       expect(migrated.prepare(`SELECT count(*) AS n FROM widget_actions`).get()).toEqual({ n: 1 });
       expect(migrated.prepare(`SELECT id, viewed, budget FROM topics`).all()).toEqual([{ id: 't1', viewed: 3, budget: null }]);
       expect(migrated.prepare(`SELECT count(*) AS n FROM standing_rules`).get()).toEqual({ n: 0 });
+      expect(migrated.prepare(`SELECT id, topic_id, at FROM topic_decisions`).all()).toEqual([{ id: 'q1', topic_id: 't1', at: 7 }]);
       expect(migrated.prepare(`SELECT (SELECT count(*) FROM notion_saves) + (SELECT count(*) FROM cli_artifact_saves) AS n`).get()).toEqual({ n: 0 });
     } finally {
       migrated.close();

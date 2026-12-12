@@ -447,8 +447,8 @@ export function migrateHostStore(file: string, schemaSql: string, convert: (db: 
       db.prepare('ATTACH DATABASE ? AS old').run(copyPath);
       db.exec('BEGIN');
       db.exec(schemaSql);
-      // Schema 17 gained tables without a version bump (standing_rules, hidden_roots): a store written before one joined
-      // starts it empty. A table this build does not know refuses the store.
+      // Schema 17 gained tables without a version bump (standing_rules, hidden_roots, topic_decisions, topic_files): a store
+      // written before one joined starts it empty. A table this build does not know refuses the store.
       const known = new Set(userTables(db, 'main'));
       const tables = userTables(db, 'old');
       const unknown = tables.filter(table => !known.has(table));
