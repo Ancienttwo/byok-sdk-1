@@ -111,11 +111,12 @@ describe('Codex native interaction prepared-adapter bridge', () => {
       native: expect.objectContaining({ item: { type: 'function_call_output', call_id: 'item-1', output } }),
     }) });
     expect(records).toContainEqual(echo(output));
+    // A generated timestamp can contain either four-digit PIN by chance.
+    const serialized = JSON.stringify(records.map(record => ({ ...record, receivedAt: undefined })));
     if (format === 'reused-item') {
       expect(records).toContainEqual(echo(JSON.stringify({ answers: { backup: { answers: ['[redacted]'] } } })));
-      expect(JSON.stringify(records)).not.toContain(backupPin);
+      expect(serialized).not.toContain(backupPin);
     }
-    const serialized = JSON.stringify(records);
     expect(serialized).toContain('ordinary output');
     expect(serialized).toContain(`Later [redacted] and ${label}`);
     expect(serialized).not.toContain(pin);
