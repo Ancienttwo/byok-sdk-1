@@ -132,6 +132,22 @@ describe('the deterministic S3 cases through the Host report admission', () => {
 });
 
 describe('the fixture data', () => {
+  it('keeps period counts out of card titles even when the fixture has that many points (#3148)', () => {
+    const tool = 'get_price_history';
+    const input = { code: 'PRLR.FIX' };
+    const result = callFixtureTool(tool, input);
+    const snapshotRef = { server: FIXTURE_TOOLSET_ID, tool, input, pointer: SNAPSHOT_POINTER };
+    const args = { component: 'price_chart', props: {}, snapshotRef } as const;
+    const snapshot = validateSnapshot(args, result?.structuredContent);
+    if (!snapshot.ok) throw new Error(JSON.stringify(snapshot.failure));
+    expect(snapshot.value).toMatchObject({ points: { length: 60 } });
+    const show = (title: string) => admitWidget({ ...args, props: { title } }, snapshot.value)('w1', undefined);
+    for (const title of ['Share Price — Last 60 Sessions', '近 60 個交易日收盤價']) {
+      expect(show(title)).toMatchObject({ ok: false, failure: { error: 'WIDGET_INVALID', reason: 'unsupported_number' } });
+    }
+    expect(show('Daily close').ok).toBe(true);
+  });
+
   it('answers every tool with a snapshot that render_widget pins at the documented pointer', () => {
     for (const tool of FIXTURE_TOOLS) {
       const inputs = tool.name === 'get_metric_table' ? [{ codes: FIXTURE_CODES }] : tool.name === 'get_relative_performance'

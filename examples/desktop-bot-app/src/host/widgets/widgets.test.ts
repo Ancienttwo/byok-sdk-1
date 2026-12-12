@@ -756,6 +756,21 @@ function openSnapshotService(index = observations([priceUse, priceResult])) {
 describe('render_widget with task observations', () => {
   afterEach(() => { vi.useRealTimers(); });
 
+  it('keeps identical observations distinct and skips an unfinished repeat in the retry choices (#3147)', async () => {
+    const entries = [priceUse, priceResult, toolUse(priceRef, 'pending'), toolUse(priceRef, 'repeat'),
+      { ...priceResult, toolCallId: 'repeat' }];
+    const { render, store, wait } = openSnapshotService(observations(entries));
+    const refused = await render(price.args);
+    expect(refused).toMatchObject({ ok: false, failure: { error: 'SNAPSHOT_REF_AMBIGUOUS' } });
+    const choices = [...JSON.stringify(refused).matchAll(/call (\d+) = (s_[a-f0-9]{24})/g)];
+    expect(choices.map(match => match[1])).toEqual(['1', '3']);
+    expect(choices[0]![2]).not.toBe(choices[1]![2]);
+    const retry = { ...priceRef, snapshotId: choices[1]![2] };
+    expect(await render({ ...price.args, snapshotRef: retry })).toEqual({ ok: true, value: { id: 'w1', rev: 1 } });
+    expect(store.widgets(WRITER.id).map(shownCard)).toMatchObject([{ snapshot: price.item.snapshot, request: priceRef }]);
+    expect(wait).not.toHaveBeenCalled();
+  });
+
   it('lets the model select either successful repeat by task-local id without another fetch', async () => {
     const updated = LIVE_UPDATES.find(fixture => fixture.name === 'w05 rev 2')!;
     const second = { ...toolResult(priceRef, structured(updated.payload)), toolCallId: 'private-second-call' };
