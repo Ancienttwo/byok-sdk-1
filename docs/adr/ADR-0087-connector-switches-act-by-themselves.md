@@ -14,6 +14,8 @@ appliesTo:
 
 A Bot's connector switch in **Bot settings › Tools** has one meaning across every connector: **on** lets the Bot use that connector by itself; **off** keeps that connector manual for the owner. Google Drive already followed this rule through `drive.pending` and renderer PDF auto-save. This decision extends the same rule to OneDrive, Notion, Feishu, DingTalk, and Outlook.
 
+**Reuse across entry points, 2026-12-12 · [ADR-0088 D3](ADR-0088-sdk-capability-extensions.md).** Share the save operation and account-scoped receipt when the owner and an authorized Bot target the same artifact and format. Keep the trigger and its permission explicit. A manual save cannot enable automatic saves. Supporting one action does not imply another, e.g. creating an Outlook draft cannot grant sending. A downstream can add a destination by implementing the appropriate save operation while keeping its own account, format and recovery semantics.
+
 ## D1 · OneDrive report auto-save
 
 The renderer builds report print PDFs, so the Host only lists what is pending:
