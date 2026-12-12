@@ -141,7 +141,7 @@ describe.each(CLI_CONNECTORS)('%s write recovery (ADR-0087)', id => {
     expect(f.remote.writes).toEqual(['A-1']);
   });
 
-  it.each(['account switch', 'grant revocation'])('stops an already selected automatic write after %s', async change => {
+  it.each(['account switch', 'grant revocation', 'temporary grant revocation'])('stops an already selected automatic write after %s', async change => {
     const f = await fixture(id);
     f.store.setBotConnector('bot', id, true);
     const pending = f.store.cliPending.bind(f.store);
@@ -154,9 +154,10 @@ describe.each(CLI_CONNECTORS)('%s write recovery (ADR-0087)', id => {
     await f.auto(1);
     expect(selected).toHaveReturnedWith([expect.objectContaining({ botId: 'bot', key: f.reportId, rev: 1 })]);
     expect(f.remote.writes).toEqual([]);
-    // A fresh queue pass selects B independently. With the Bot switch off only the owner can save.
-    if (change === 'account switch') await f.auto();
-    else await f.save(f.input);
+    // A fresh queue pass can select B or a newly re-enabled A, still on the original revision.
+    if (change === 'temporary grant revocation') f.store.setBotConnector('bot', id, true);
+    if (change === 'grant revocation') await f.save(f.input);
+    else await f.auto();
     expect(f.remote.writes).toEqual([change === 'account switch' ? 'B-1' : 'A-1']);
   });
 });
