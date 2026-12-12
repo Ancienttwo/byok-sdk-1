@@ -2364,6 +2364,42 @@
       "codegen": []
     }
   },
+  "@byok-sdk/core/direct-channel": {
+    "kind": "exports",
+    "policy": {
+      "portableQuickJS": true,
+      "purpose": "Direct-channel phone identity and client key storage contract",
+      "budgetBytes": 5874,
+      "zod": false,
+      "codegen": false,
+      "nodeBuiltins": {
+        "workspace": false,
+        "thirdParty": false
+      },
+      "thirdParty": []
+    },
+    "facts": {
+      "target": "packages/core/dist/direct-channel/index.js",
+      "conditions": [
+        "import"
+      ],
+      "types": [
+        "packages/core/dist/direct-channel/index.d.ts"
+      ],
+      "bareImports": [
+        "#byok-core-errors"
+      ],
+      "lazyImports": [],
+      "thirdParty": [],
+      "unavailableOptional": [],
+      "opaqueImports": [],
+      "nodeBuiltins": {
+        "workspace": [],
+        "thirdParty": []
+      },
+      "codegen": []
+    }
+  },
   "@byok-sdk/core/package.json": {
     "kind": "exports",
     "policy": {

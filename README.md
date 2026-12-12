@@ -217,6 +217,7 @@ Third-party dependencies and code-generation evidence follow static dependency e
 | `@byok-sdk/cloud/package.json` | Package metadata | — | forbidden | 1408 B |
 | `@byok-sdk/core` | Shared contracts and validation | `zod` | allowed | 107783 B |
 | `@byok-sdk/core/crypto` | Single portable WebCrypto entry: one-shot HPKE, Ed25519, P-256 ECDSA/ECDH, HMAC | — | forbidden | 20500 B |
+| `@byok-sdk/core/direct-channel` | Direct-channel phone identity and client key storage contract | — | forbidden | 5874 B |
 | `@byok-sdk/core/package.json` | Package metadata | — | forbidden | 2400 B |
 | `@byok-sdk/core/provider-model` | Shared provider model validation and failure classification | — | forbidden | 1533 B |
 | `@byok-sdk/core/sealed-payload` | Sealed payload v1 byte rules | `zod` | allowed | 173018 B |

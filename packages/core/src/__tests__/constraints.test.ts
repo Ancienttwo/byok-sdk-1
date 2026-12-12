@@ -128,7 +128,7 @@ describe('dependency isolation', () => {
     // The protocol root needs Intl.Segmenter, its testing fixtures use
     // structuredClone, and the keys root and two other core entries need Node.
     expect(portable).toEqual([
-      '@byok-sdk/core', '@byok-sdk/core/crypto', '@byok-sdk/core/provider-model', '@byok-sdk/core/sealed-payload',
+      '@byok-sdk/core', '@byok-sdk/core/crypto', '@byok-sdk/core/direct-channel', '@byok-sdk/core/provider-model', '@byok-sdk/core/sealed-payload',
       '@byok-sdk/keys/model-route', '@byok-sdk/keys/pi-catalog',
       '@byok-sdk/protocol/agent-memory', '@byok-sdk/protocol/constants', '@byok-sdk/protocol/report-layout',
       '@byok-sdk/protocol/watch',
@@ -495,10 +495,9 @@ const PORT_SOURCE_FILES: Readonly<Record<string, string>> = {
 };
 
 /**
- * Member-side custody ports (#654 owner 10c): each member implements one for
- * its own keys. They are not Host composition ports.
+ * Member and direct-channel client custody ports belong to the device.
  */
-const MEMBER_CUSTODY_PORTS: ReadonlySet<string> = new Set(['MemberKeyStore']);
+const MEMBER_CUSTODY_PORTS: ReadonlySet<string> = new Set(['MemberKeyStore', 'ClientKeyStore']);
 
 describe('store port inventory (I7)', () => {
   it('declares exactly the ports the composition contract names', () => {

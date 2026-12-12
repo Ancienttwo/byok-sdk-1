@@ -1,0 +1,13 @@
+[
+  {
+    "id": "core-direct-channel-v1",
+    "impact": "additive",
+    "summary": "Adds @byok-sdk/core/direct-channel with the ClientKeyStore opaque blob port and P-256 phone identity derivation.",
+    "migration": "https://github.com/aimpact-inc/byok-sdk/issues/3090",
+    "items": [
+      "entry:@byok-sdk/core/direct-channel",
+      "export:@byok-sdk/core/direct-channel#ClientKeyStore",
+      "export:@byok-sdk/core/direct-channel#derivePhoneIdBytes"
+    ]
+  }
+]

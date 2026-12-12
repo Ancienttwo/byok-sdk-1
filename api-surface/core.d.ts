@@ -255,6 +255,9 @@
 //   signEd25519 -> dist/webcrypto.d.ts
 //   verifyEcdsaP256 -> dist/webcrypto.d.ts
 //   verifyEd25519 -> dist/webcrypto.d.ts
+// entry @byok-sdk/core/direct-channel
+//   ClientKeyStore -> dist/direct-channel/key-store.d.ts
+//   derivePhoneIdBytes -> dist/direct-channel/index.d.ts
 // entry @byok-sdk/core/provider-model
 //   PI_PROVIDER_MODEL_UNAVAILABLE_EXIT -> dist/provider-model.d.ts
 //   classifyModelProviderHttpError -> dist/provider-model.d.ts
@@ -754,6 +757,15 @@ export interface AuthenticatedTaskAssertion extends AuthenticatedAssertionBase {
     readonly toolsetId: string;
 }
 export declare function authenticateTaskAssertion(input: unknown, deps: AuthenticateDeviceAssertionDeps): Promise<AuthenticatedTaskAssertion | undefined>;
+// ==== @byok-sdk/core dist/direct-channel/index.d.ts ====
+export type { ClientKeyStore } from './key-store.js';
+export declare function derivePhoneIdBytes(phoneSigningPublicKey: Uint8Array): Promise<Uint8Array>;
+// ==== @byok-sdk/core dist/direct-channel/key-store.d.ts ====
+export interface ClientKeyStore {
+    get(key: string): Promise<Uint8Array | null>;
+    set(key: string, value: Uint8Array): Promise<void>;
+    delete(key: string): Promise<boolean>;
+}
 // ==== @byok-sdk/core dist/errors.d.ts ====
 // support
 export declare const CORE_ERROR_CODES: {

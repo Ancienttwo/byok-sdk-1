@@ -4,6 +4,8 @@
  * provider-secret round trip run under Bun's WebCrypto as well as Node's.
  * Prints one JSON line; any failure exits non-zero.
  */
+import { derivePhoneIdBytes } from '@byok-sdk/core/direct-channel';
+import { checkPhoneIdentityVectors } from './direct-channel-vectors';
 import { hpkeSealBase, importP256PublicKey } from '../../hpke';
 import {
   deriveSealingKeyId,
@@ -32,6 +34,7 @@ async function expectCode(label: string, promise: Promise<unknown>, code: string
 const bunVersion = (globalThis as { Bun?: { version: string } }).Bun?.version;
 
 async function main(): Promise<void> {
+  await checkPhoneIdentityVectors(derivePhoneIdBytes);
   const encryptions = await runRfc9180A31Conformance();
   await runIndependentInterop();
   const wycheproofEcdh = await runWycheproofEcdhP256Conformance();
