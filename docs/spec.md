@@ -4143,10 +4143,19 @@ supervisor. An unclaimed command exits with status 1. A product can provide stat
 fields or a `createExtensions` factory. The reference product supplies its
 market-data declaration, stdio role and trusted widget sources together.
 A fork can omit all three by exporting an empty object. On startup a
-withdrawn product default is detached from active Bot choices before new
-work is scheduled. A previous opt-out survives restarts. Missing user
-tools still go through normal admission. An offer that already requires a
+withdrawn selectable product previously observed by this Host is detached
+from active Bot choices before new work is scheduled, even when it was
+selected manually. Reinstallation does not reselect it. Unrecognized IDs
+still go through normal admission. An offer that already requires a
 specific toolset cannot substitute another one. See [#3164](https://github.com/aimpact-inc/byok-sdk/issues/3164).
+
+**Extension preview ([#3166](https://github.com/aimpact-inc/byok-sdk/issues/3166)).**
+The [offline example](../examples/desktop-bot-app/FORKING.md#try-a-read-only-extension-in-a-disposable-fork)
+compares a plain operation declaration with matching Host facts. It reports
+location, protocol, dependencies, credential custody, effect, recovery,
+configuration source and visibility for a person, Bot and routine. A dry
+run cannot install a tool, authorize work or confirm a remote write. The
+Host rechecks permissions and the account when executing an operation.
 
 **Desktop packaging.** The product excludes bundled skills in
 [`brand.config.ts`](../examples/desktop-bot-app/brand.config.ts) and lists
@@ -4246,6 +4255,11 @@ over stdio or sit behind a server that does. The offer names the logical
 toolset ID. The device owns the server's `command` and `args`. A Host can
 also use a vendor CLI internally for a connector operation such as
 [saving a report](adr/ADR-0077-desktop-feishu-dingtalk-cli-connectors.md).
+Feishu and DingTalk share a receipt across owner and authorized Bot saves
+of the same artifact and format in one account. A first create with an
+unknown result blocks further saves to that key across restarts. The Host
+reports pending confirmation without a success marker. See the
+[recovery rules](adr/ADR-0087-connector-switches-act-by-themselves.md#recovery-check-for-downstream-extensions).
 That operation needs no new wire field or general shell tool. The existing
 [Cloudflare CLI integration](adr/ADR-0058-external-effect-tools.md) has its
 own provisioning and Skill contract. The daemon

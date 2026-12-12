@@ -21,7 +21,9 @@ Upgrade K8 with the other SDK packages. The app imports K8 through its public en
 
 Import only from these entries: a deep import into the package's files is not part of its contract.
 
-Run the template tests that use private fixtures in the matching SDK checkout. The Notion and market data tests use sibling package sources, and the widget and conversation tests import `scripts/testing/host-turn.ts`. Use product-owned fixtures when porting those tests to a standalone app. Keep private SDK paths out of production imports.
+Keep the Host turn helper and recorded market responses in `src/test/`. The Notion disconnect tests also run locally. Only the SDK checkout includes `scripts/testing/desktop/notion.test.ts`, which exercises the real OAuth client with private fixtures. No Notion exclusion or SDK source checkout is needed for a fork.
+
+For a standalone copy, copy the SDK root `tsconfig.json` to `tsconfig.base.json` and point the app's `extends` there. Copy `scripts/vitest/tmp-root.mjs` from the same tag and set `globalSetup` in `vitest.config.ts` to its new relative path. When using installed SDK tarballs, inline the SDK for the fixture mocks with `test.server.deps.inline: [/@byok-sdk\//]` in the Vitest config. Keep the usual test exclusions for native code and browser-only tests.
 
 `scripts/ci/*` and `.github/workflows/ci.yml` are this repository's gates. Take the `desktop` job of `ci.yml` as the model for your own pipeline, because the package smoke there is the only check that runs the packaged Host on all three platforms.
 
@@ -64,6 +66,33 @@ export default {
 - List only reviewed private packages you own. The license report matches both package name and directory. Packages under `node_modules`, dependencies of a workspace package and packages with declared third-party licenses remain subject to license checks.
 - Import the listed file from the extension and pass the embedded bytes to the module's synchronous initializer. Keep the SDK's `import.meta` checks. Place `crates.json` (an array of `{ name, version, license }` entries) and `THIRD_PARTY_NOTICES.txt` beside each binary. Include a `Rust crate <name> <version>` line followed by `License: <SPDX expression>` and the complete license texts for every crate. Packaging checks the crate licenses and includes the notices for each bundled module.
 - Run the role using `node dist/host/host.cjs <role>` after `bun run build:host`, then test the packaged Host with the same role and inspect the distributed notices. For a self-hosted macOS CI runner, pass its isolated test keychain as an absolute path in `BYOK_CI_MACOS_KEYCHAIN_PATH` with `CI=true`. Keep that override out of shipped builds.
+
+### Try a read-only extension in a disposable fork
+
+Run these from the copied app with the SDK installed and Node 24.22.3 or later.
+
+```sh
+node extensions/inspect.ts
+node extensions/inspect.ts --stdin <<'JSON'
+[
+  {"id":"feishu.save","location":"device","protocol":"cli","custody":"device","effect":"write","needs":["filesystem"],"recovery":"confirm"},
+  {"id":"feishu.save","location":"device","protocol":"cli","custody":"device","effect":"write","source":"user","enabled":true,"available":true,"environment":["filesystem"],"grants":{"person":true,"bot":false}}
+]
+JSON
+bun run test extensions
+```
+
+The first command simulates a person allowed to read sample renewal dates. The second shows a missing device CLI, its owner and the independent person, Bot and routine decisions. The person can see the operation but cannot run it. A missing grant hides an entry. Change the sample environment to include `"cli"` and compare. The inspector consumes only plain [operation and Host facts](extensions/preview.ts). It prints logical IDs, so use public names. Never pass secrets, account IDs, commands or real connection files. Invalid input exits 2 without echoing the rejected value. The preview makes no calls, installs nothing and cannot grant access. The Host must supply fresh evidence for the actual account, task and destination at execution.
+
+To try the stdio tool, replace **only the disposable copy** of `extensions/host.ts` with this export, then run `bun run build:host`.
+
+```ts
+export { default } from './starter.ts';
+```
+
+This swaps out Market data in this build. The sample [starter](extensions/starter.ts) defines one read-only MCP tool over two synthetic contracts. It re-enters the Host as `example-renewals-mcp`. Select **Renewal demo** for a Bot to offer it. A call to `renewals_due` with `{"days":7}` returns only `DEMO-01`. The schema accepts 1–90 whole days. [The test](extensions/starter.test.ts) replays initialization, discovery, a call and a rejected argument. This template is a preview with no general plugin loader or new SDK export.
+
+Omit `defaultSelected` for opt-in tools. The Host remembers selectable product IDs it has seen, so withdrawing the product removes active Bot selections once. A reinstalled tool needs a new selection. A tool that disappeared before this Host ever saw it cannot be distinguished from a missing user tool. Resolve that selection in the product. Restore your original export and rebuild to remove the demo. Use only a disposable store for a product swap.
 
 ## 3. Your SaaS as the roster and history authority
 
