@@ -36,8 +36,8 @@ const headerCommandSignal = signal<{ readonly running: "clear" | "stop" | null; 
 });
 
 /** The owner confirms or declines a pending card (`thread.decideCard`, ADR-058 D1). */
-export async function decideCard(cardId: string, decision: "confirmed" | "rejected"): Promise<null> {
-  return await bridge.call("thread.decideCard", { cardId, decision });
+export async function decideCard(cardId: string, decision: "confirmed" | "rejected", always = false): Promise<null> {
+  return await bridge.call("thread.decideCard", { cardId, decision, ...(always ? { always } : {}) });
 }
 
 /** The owner stops a confirmed card (`thread.cancelCard`, ADR-058 D4). */
@@ -116,6 +116,14 @@ export async function renameThread(threadId: string, title: string): Promise<nul
   const result = await bridge.call("thread.rename", { threadId, title });
   reloadBoardView();
   return result;
+}
+
+export async function reviewThread(params: BridgeMethods["thread.review"]["params"]): Promise<boolean> {
+  try {
+    return await bridge.call("thread.review", params);
+  } finally {
+    reloadBoardView();
+  }
 }
 
 /** Reopens a closed thread (`thread.reopen`); nothing its close disposed of comes back. */

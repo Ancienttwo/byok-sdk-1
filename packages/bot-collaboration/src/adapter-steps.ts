@@ -3,7 +3,7 @@ import { sealDueBatches, projectInputBatches, type CoalescePolicy } from './coal
 import { cleanReplyTokens, withholdStaged, type IntentConclusions } from './delivery-routing.js';
 import { projectInboundDispositions } from './inbound.js';
 import type { Publish } from './rules/delegation.js';
-import { expireCardRuns, expireCards } from './rules/commands.js';
+import { expireCardRuns, expireCards, expireQuestions } from './rules/commands.js';
 import { dreamOf } from './dream.js';
 import type { CollaborationState } from './model.js';
 import type { CommandPorts } from './rules/commands.js';
@@ -54,11 +54,9 @@ export function outcomeFailure(key: string, cause: unknown): IntentOutcomeError 
 }
 
 /** The outcome ports shared by L, H and their vector subjects. The caller adds `committed`. */
-export function botOutcomePorts({ taskId, routines, manage, providerAvailable, submitted, onCloseCancel, rootBudget }: {
+export function botOutcomePorts({ taskId, routines, manage, providerAvailable, rootBudget }: {
   taskId: string; routines: RoutineCommands; manage: OutcomePorts['manage'];
   providerAvailable?: OutcomePorts['providerAvailable'];
-  submitted?: OutcomePorts['submitted'];
-  onCloseCancel?: OutcomePorts['onCloseCancel'];
   rootBudget?: OutcomePorts['rootBudget'];
 }): Omit<OutcomePorts, 'committed'> {
   return {
@@ -71,17 +69,16 @@ export function botOutcomePorts({ taskId, routines, manage, providerAvailable, s
     updateRoutine: (turn, action) => routines.update(updateDefinition(routines.list(), turn.botId, action)),
     cancelRoutine: (turn, action) => routines.lifecycle(owned(routines.list(), turn.botId, action.routineId).definition.id, 'completed'),
     ...(providerAvailable ? { providerAvailable } : {}),
-    ...(submitted ? { submitted } : {}),
-    ...(onCloseCancel ? { onCloseCancel } : {}),
     ...(rootBudget ? { rootBudget } : {}),
   };
 }
 
-/** Seals due batches, expires cards and ends card runs past their deadline before the sync freezes any new ContextPack. */
-export function syncHead(state: CollaborationState, coalesce: CoalescePolicy | undefined, now: number): void {
+/** Seals due batches, expires cards/runs and answers overdue expiring questions before the sync freezes any new ContextPack. */
+export function syncHead(state: CollaborationState, coalesce: CoalescePolicy | undefined, now: number, emit: Publish): boolean {
   sealDueBatches(state, coalesce, now);
   expireCards(state, now);
   expireCardRuns(state, now);
+  return expireQuestions(state, now, emit).length > 0;
 }
 
 /**

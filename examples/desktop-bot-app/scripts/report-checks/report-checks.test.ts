@@ -14,7 +14,7 @@ import { COMPOSE_REPORT_TOOL, PATCH_REPORT_TOOL, READ_REPORT_TOOL, RENDER_WIDGET
 import { FULL_CATALOG } from '../../src/widgets/spec.ts';
 import { validateSnapshot, validateWidgetArgs } from '../../src/widgets/validate.ts';
 import { admitWidget } from '../../src/host/widgets/service.ts';
-import { callFixtureTool, FIXTURE_CODES, FIXTURE_DATASET, FIXTURE_TOOLS, FIXTURE_TOOLSET_ID, SNAPSHOT_POINTER } from './fixture-data.ts';
+import { callFixtureTool, fixtureSnapshotSources, FIXTURE_CODES, FIXTURE_DATASET, FIXTURE_TOOLS, FIXTURE_TOOLSET_ID, SNAPSHOT_POINTER } from './fixture-data.ts';
 import {
   attachFixtureToolset, countPatchReportCalls, countReadReportCalls, ERROR_TEXT_MAX, figureRefusals, fixtureMcpToolRules, mcpCalls, preflight, rawValueKeys,
   discoveryChecks, runScenario, runTurn, SCENARIOS, summarizeRuns, widgetServerCommand, type Handlers, type McpCall, type ObservationSource, type RunRecord,
@@ -271,6 +271,7 @@ describe('the report checks on a real Host with a scripted engine', { timeout: 1
       storeDir: path.join(root.dir, 'store'), hostStorageRoot: path.join(root.dir, 'home'), deviceCredentials: new InMemoryDeviceCredentialBackend(),
       widgetServer: widgetServerCommand(),
       mcpToolRules: fixtureMcpToolRules,
+      snapshotSources: fixtureSnapshotSources,
       // No external operations are registered here, so the runner never starts.
       effectsRunner: { command: process.execPath, args: ['-e', '0'] }, effectsToolsFetch: offlineFetch, onChanged: () => {},
     });

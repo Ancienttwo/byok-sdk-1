@@ -5,6 +5,7 @@
  */
 import { CATALOG_COMPONENTS, FINANCE_CATALOG_ID, type CatalogComponent } from "@aimpact-inc/fin-ui-spec/adapters";
 import type { SurfaceReadEnvelope } from "@aimpact-inc/gen-ui-host";
+import type { ReportLayoutSpec } from "@byok-sdk/protocol/report-layout";
 import type { ReportSurfaceRead, ReportViewItem, WidgetViewItem } from "../../../../../src/host/genui/wire.ts";
 
 const STANDARD_CATALOG_ID = "aimpact-inc/gen-ui/standard/v1";
@@ -122,6 +123,21 @@ export const REMOVE = widget(
       },
     },
   },
+);
+
+/**
+ * w23: a `confirm_action` as the Host's translator writes it when the model set neither `destructive` nor `confirm`:
+ * the translator gives it an empty confirmation, so the app's dialog asks with its own text and a plain submit.
+ */
+export const MUTE_ALERTS = widget(
+  "w23",
+  1,
+  "confirm_action",
+  [
+    { id: "c1", component: "Confirm", message: "Turns off every price alert on HBLH.", confirmLabel: "Mute alerts", action: { event: { name: "alerts.mute" } } },
+    { id: "root", component: "Card", title: "Alerts", child: "c1" },
+  ],
+  { actions: { "alerts.mute": { label: "Mute alerts", confirm: { title: "", body: "", confirmLabel: "" } } } },
 );
 
 /** w19: a destructive form submit, which the app's dialog confirms; its submit is `a2ui-w19-c2-submit`. */
@@ -299,6 +315,42 @@ export const REPORT_COMPONENTS: readonly Component[] = [
   },
 ];
 
+/** The spec the model wrote for r1 and r2, which `REPORT_COMPONENTS` is translated from; `thread.report` carries it. */
+const REPORT_SPEC: ReportLayoutSpec = {
+  schemaVersion: "dynamic_report.v1",
+  root: "report",
+  elements: [
+    { id: "report", type: "report_root", props: { title: TEXT.title, layout: "report" }, children: ["filters", "results", "more"] },
+    {
+      id: "filters",
+      type: "filter_bar",
+      props: {
+        filters: [{ id: "period", label: "Period", options: [{ value: "fy", label: "Full year" }, { value: "interim", label: "Interim" }], defaultValue: "fy" }],
+      },
+    },
+    { id: "results", type: "section", props: { heading: TEXT.results }, children: ["compare", "statement", "reading", "interim_note"] },
+    { id: "compare", type: "data_block", props: { blockId: "b_compare", emphasis: "primary" } },
+    { id: "statement", type: "data_block", props: { blockId: "b_statement", emphasis: "compact" }, visibleWhen: { filter: "period", in: ["fy"] } },
+    { id: "reading", type: "narrative", props: { markdown: TEXT.reading, citations: ["b_compare", "b_statement"] } },
+    {
+      id: "interim_note",
+      type: "callout",
+      props: { tone: "caution", title: "Interim", body: TEXT.interim, citations: ["b_compare"] },
+      visibleWhen: { filter: "period", in: ["interim"] },
+    },
+    { id: "more", type: "tabs", props: { defaultTabId: "summary_panel" }, children: ["summary_panel", "notes_panel"] },
+    { id: "summary_panel", type: "tab_panel", props: { label: "Summary" }, children: ["summary"] },
+    { id: "summary", type: "narrative", props: { markdown: "Both years are audited.", citations: ["b_compare"] } },
+    { id: "notes_panel", type: "tab_panel", props: { label: "Notes" }, children: ["notes"] },
+    { id: "notes", type: "data_block", props: { blockId: "b_notes", emphasis: "compact" } },
+  ],
+  blocks: [
+    { blockId: "b_compare", kind: "metric_compare", binding: { snapshotRef: "s1" } },
+    { blockId: "b_statement", kind: "statement_chart", binding: { snapshotRef: "s2" } },
+    { blockId: "b_notes", kind: "metric_compare", binding: { snapshotRef: "s3" } },
+  ],
+};
+
 const reportSurface = (key: string, rev: number, statement: BlockStatus) =>
   surfaceOf(key, rev, REPORT_COMPONENTS, {
     bindings:
@@ -336,6 +388,7 @@ const report = (key: `r${number}`, statement: BlockStatus): ReportFixture => {
     read: {
       rev: 1,
       surface: reportSurface(key, 1, statement),
+      spec: REPORT_SPEC,
       summary,
       items: (ready ? [REFS.b_compare, REFS.b_notes, REFS.b_statement] : [REFS.b_compare, REFS.b_notes]).map((ref) => ({ ref })),
     },

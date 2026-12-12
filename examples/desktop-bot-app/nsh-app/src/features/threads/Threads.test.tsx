@@ -22,7 +22,7 @@ const RUNNING: ThreadSummary = {
 };
 const ASKING: ThreadSummary = {
   id: "delegation:d2", botId: "r", origin: "delegation", title: "Check the quote", from: "w", state: "open",
-  status: "needs_you", reason: { kind: "question", questionId: "q1", question: "Which year?", choice: { options: [{ id: "y25", label: "2025" }, { id: "y26", label: "2026" }], recommended: "y26" } }, approvals: [], at: 4,
+  status: "needs_you", reason: { kind: "question", questionId: "q1", question: "Which year?", choice: { options: [{ id: "y25", label: "2025" }, { id: "y26", label: "2026" }], recommended: "y26", undoable: true } }, approvals: [], at: 4,
 };
 const DONE: ThreadSummary = {
   id: "delegation:d0", botId: "r", origin: "delegation", title: "Old task", from: "w", state: "closed", status: "resolved",
@@ -70,7 +70,7 @@ function view(params: { botId: string | null; threadId: string | null }): BoardV
   const base = {
     bots: [WRITER, RESEARCHER], roles: [], models: MODELS,
     groups: groups([...THREADS.w!, ...THREADS.r!].filter((thread) => thread.status !== "idle")),
-    needsYou: 1, busy: false, deviceName: "Studio Mac",
+    needsYou: 1, topicNeedsYou: [], busy: false, deviceName: "Studio Mac",
   };
   if (params.botId === null) return base;
   const threads = THREADS[params.botId] ?? [];
@@ -115,6 +115,87 @@ const threadRead = (calls: Call[]) => calls.filter((call) => call.method === "bo
 const TAB_INPUT = "id:inspector-thread >> id:conv-composer-input";
 
 describe("Threads (#2711, DESIGN.md §23)", () => {
+  test("a quiet overview wakes for the first reminder and again after Later without a state hint (#3144)", async () => {
+    const start = Date.UTC(2026, 0, 1), day = 86_400_000;
+    const calls: Call[] = [];
+    const modules = shell(calls);
+    const invoke = modules["byok-nsh-adapter"]["ByokShell.call"];
+    const row = { threadId: "quiet", title: "Quiet result", botId: "w", endSeq: 23, parked: false };
+    let nextReviewAt = start + 3 * day;
+    let due = false;
+    const app = await open("../../../App.tsx", {
+      platform: "macos", width: 1280, height: 900, clock: { time: start },
+      modules: {
+        "byok-nsh-adapter": {
+          ...modules["byok-nsh-adapter"],
+          "ByokShell.call": (method: string, params: any) => {
+            if (method === "board.view") {
+              return { ...view(params), busy: false, ...(due ? { reviews: [row] } : { nextReviewAt }) };
+            }
+            if (method === "thread.review") {
+              calls.push({ method, params });
+              due = false;
+              nextReviewAt = start + 4 * day;
+              return true;
+            }
+            return invoke(method, params);
+          },
+        },
+      },
+    });
+    await app.waitFor("id:overview");
+    const clock = app.clock;
+    if (clock === null) throw new Error("The reminder test requires a manual clock");
+    await clock.fastForward(3 * day - 60_000);
+    expect(app.shows("id:inbox-review")).toBe(false);
+    due = true;
+    await clock.fastForward(60_000);
+    await app.waitFor("id:review-later-quiet");
+    await app.press("id:review-later-quiet");
+    await app.waitFor("id:inbox-review", { state: "gone" });
+    expect(commands(calls, "thread.review")).toEqual([{ threadId: "quiet", endSeq: 23, action: "later" }]);
+    await clock.fastForward(day - 60_000);
+    expect(app.shows("id:inbox-review")).toBe(false);
+    due = true;
+    await clock.fastForward(60_000);
+    await app.waitFor("id:review-later-quiet");
+  });
+
+  test("one reminder reaches results beyond 16 and parks the selected result without hiding approvals (#3144)", async () => {
+    const calls: Call[] = [];
+    const modules = shell(calls);
+    const invoke = modules["byok-nsh-adapter"]["ByokShell.call"];
+    let reviews = Array.from({ length: 19 }, (_, i) => ({
+      threadId: "result-" + i, botId: "w", title: "Report " + i, endSeq: i + 1, parked: false,
+    }));
+    const app = await open("../../../App.tsx", {
+      platform: "macos", width: 1280, height: 900,
+      modules: {
+        "byok-nsh-adapter": {
+          ...modules["byok-nsh-adapter"],
+          "ByokShell.call": (method: string, params: any) => {
+            if (method === "board.view") return { ...view(params), reviews };
+            if (method === "thread.review") {
+              calls.push({ method, params });
+              reviews = reviews.map((row) => row.threadId === params.threadId ? { ...row, parked: true } : row);
+              return true;
+            }
+            return invoke(method, params);
+          },
+        },
+      },
+    });
+    await app.waitFor("id:inbox-review");
+    await app.press("id:review-more");
+    await app.press("id:review-more");
+    await app.press("id:review-park-result-18");
+    await app.waitFor("id:review-toggle");
+    await app.press("id:review-toggle");
+    await app.waitFor("id:review-resume-result-18");
+    expect(commands(calls, "thread.review")).toEqual([{ threadId: "result-18", endSeq: 19, action: "park" }]);
+    expect(app.shows("id:inbox-item-ak:a0")).toBe(true);
+  });
+
   test("the overview opens first: a greeting, where things stand, what needs the owner and each Bot's state", async () => {
     const calls: Call[] = [];
     const app = await openApp(calls);
@@ -243,7 +324,7 @@ describe("Threads (#2711, DESIGN.md §23)", () => {
     expect(app.shows("id:conversation-thread")).toBe(true);
     expect(app.accessibility("id:inspector-tab-threads")?.selected).toBe(true);
     expect(app.shows("id:inspector-threads")).toBe(false);
-    expect(app.accessibility("id:inspector-thread-back")?.label).toBe("Back to threads");
+    expect(app.accessibility("id:inspector-thread-back")?.label).toBe("Back to tasks");
     expect(app.accessibility("id:conv-bot-r")?.selected).toBe(true);
     expect(app.accessibility("id:shell-all")?.selected).toBe(false);
     expect(app.shows("id:conv-thread-row >> text:Find sources")).toBe(true);
@@ -479,7 +560,7 @@ function threadHost(
     const all = [...threads.values()];
     const base = {
       bots: [bot("w", "Writer", seed.skills === undefined ? {} : { skills: seed.skills.own })], roles: [], models: MODELS, groups: groups(all.filter((thread) => thread.status !== "idle")),
-      needsYou: 0, busy: true, deviceName: "Studio Mac",
+      needsYou: 0, topicNeedsYou: [], busy: true, deviceName: "Studio Mac",
     };
     if (params.botId === null) return base;
     const thread = threads.get(params.threadId ?? mainId("w"));
@@ -622,7 +703,7 @@ describe("Owner threads (#2712, ADR-057 D4a, D7)", () => {
     expect(second.requestId).toBe(first.requestId);
   });
 
-  test("Close takes the composer away and offers Reopen; Reopen brings it back", async () => {
+  test("a closed thread keeps its composer: a message reopens it and then sends; Reopen reopens it (#3144)", async () => {
     const calls: Call[] = [];
     const app = await openWriter(calls);
     await app.keyboard.press("mod+alt+1");
@@ -634,14 +715,25 @@ describe("Owner threads (#2712, ADR-057 D4a, D7)", () => {
     await app.press("id:conv-thread-close");
     await app.waitFor("id:conv-thread-closed");
     expect(commands(calls, "thread.close")).toEqual([{ threadId: id }]);
-    expect(app.shows(TAB_INPUT)).toBe(false);
     expect(app.shows("id:conv-thread-row >> text:Resolved")).toBe(true);
-    expect(app.shows("id:conv-thread-closed >> text:Closed")).toBe(true);
+    expect(app.shows("id:conv-thread-closed >> text:Closed. Sending a message reopens it.")).toBe(true);
+    expect(app.shows(TAB_INPUT)).toBe(true);
 
+    await app.type(TAB_INPUT, "One more thing");
+    await app.submit(TAB_INPUT);
+    await app.waitUntil(() => commands(calls, "thread.send").length === 1);
+    const chain = calls.filter((call) => call.method === "thread.reopen" || call.method === "thread.send");
+    expect(chain.map((call) => call.method)).toEqual(["thread.reopen", "thread.send"]);
+    expect(chain[0]!.params).toEqual({ threadId: id });
+    expect(chain[1]!.params).toMatchObject({ botId: "w", threadId: id, text: "One more thing" });
+    await app.waitFor("id:conv-thread-close");
+
+    await app.press("id:conv-thread-close");
+    await app.waitFor("id:conv-thread-closed");
     await app.press("id:conv-thread-closed-reopen");
-    await app.waitFor(TAB_INPUT);
-    expect(commands(calls, "thread.reopen")).toEqual([{ threadId: id }]);
-    expect(app.shows("id:conv-thread-close")).toBe(true);
+    await app.waitFor("id:conv-thread-close");
+    expect(commands(calls, "thread.reopen")).toEqual([{ threadId: id }, { threadId: id }]);
+    expect(commands(calls, "thread.send")).toHaveLength(1);
   });
 
   test("showing a thread that is ready for review marks it viewed once", async () => {
@@ -702,7 +794,7 @@ describe("Owner threads (#2712, ADR-057 D4a, D7)", () => {
     await app.waitUntil(() => threadRead(calls)?.threadId === target);
   });
 
-  test("what threads say to each other starts folded to one line and opens on a press (DESIGN.md §24)", async () => {
+  test("a task report is one label over the answer, other messages between threads one folded line, each opens on a press (DESIGN.md §24, §42)", async () => {
     const calls: Call[] = [];
     const report: ConversationItem = {
       kind: "prompt", key: "pr1", origin: "thread_report", text: "Three makers compared.\n\nBYD leads on price.",
@@ -712,9 +804,10 @@ describe("Owner threads (#2712, ADR-057 D4a, D7)", () => {
     const message: ConversationItem = { kind: "prompt", key: "pm1", origin: "thread_message", text: "Also add Tesla.", folded: false };
     const app = await openWriter(calls, { items: { [mainId("w")]: [report, message] } });
     await app.waitFor("id:conv-row-pr1-toggle");
-    expect(app.shows("id:conv-row-pr1 >> text:“EV market” reported · Ready for review")).toBe(true);
-    expect(app.shows("id:conv-row-pr1 >> text:Three makers compared.")).toBe(true);
-    expect(app.shows("id:conv-row-pr1 >> text:BYD leads on price.")).toBe(false);
+    // One report: the task's title alone; what it said waits behind the press.
+    expect(app.shows("id:conv-row-pr1-toggle >> text:EV market")).toBe(true);
+    expect(app.accessibility("id:conv-row-pr1-toggle")?.label).toBe("EV market, Ready for review");
+    expect(app.shows("id:conv-row-pr1 >> text:Three makers compared.")).toBe(false);
     expect(app.accessibility("id:conv-row-pr1-toggle")?.expanded).toBe(false);
     expect(app.shows("id:conv-row-pm1 >> text:Message from the Bot")).toBe(true);
     expect(app.texts().some((text) => text.includes("conversation.prompt") || text.includes("--- thread report"))).toBe(false);
@@ -946,7 +1039,7 @@ describe("Composer @thread completion (#2716, DESIGN.md §25)", () => {
     const app = await openWriter(calls, { threads: [RELEASE, BUDGET] });
     await app.type("id:conv-composer-input", "@zzz");
     await app.waitFor("id:conv-mention-empty");
-    expect(app.shows("text:No thread by that name.")).toBe(true);
+    expect(app.shows("text:No task by that name.")).toBe(true);
   });
 });
 
@@ -1190,7 +1283,7 @@ describe("A thread's AI, fresh start and rename (#2856, ADR-057 D4, D9, ADR-064)
             return null;
           }
           if (method === "board.view") {
-            const base = { bots: [WRITER], roles: [], models: MODELS, groups: groups([summary()]), needsYou: 0, busy: false, deviceName: "Studio Mac" };
+            const base = { bots: [WRITER], roles: [], models: MODELS, groups: groups([summary()]), needsYou: 0, topicNeedsYou: [], busy: false, deviceName: "Studio Mac" };
             if (params.botId === null) return base;
             const thread = params.threadId === SHOP.id ? summary() : WRITER_MAIN;
             return {

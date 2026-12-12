@@ -2,7 +2,7 @@ import { BOT_TURN_OUTCOME_LIMITS, isReactionEmoji, REACTION_EMOJI_MAX_BYTES } fr
 import { hash } from '@byok-sdk/server/execution-core/canonical';
 import type { WatchHealth } from '@byok-sdk/protocol/watch';
 import type { InputBatch } from './coalesce.js';
-import type { Card, MessageRef, Question, Turn, TurnFailure } from './turn.js';
+import type { Card, MessageRef, Question, QuestionAnsweredBy, Turn, TurnFailure } from './turn.js';
 
 /**
  * Bot threads as pure rules (ADR-057). A thread splits one Bot's conversation; it never splits its Agent, home, memory or
@@ -41,6 +41,15 @@ export interface Thread {
   /** A `bot` thread: the thread of the Turn whose `open_thread` opened it. Its first Turn reads that thread as background (D4). */
   parentThreadId?: string;
   createdAt: number; closedAt?: number;
+  /**
+   * ADR-057 D9: when the thread last entered `idle` other than by a Turn's end: its latest reopen, or the view that took it
+   * from `ready_for_review` to `idle`. The idle clock counts from the later of this and the latest Turn's `endedAt`.
+   */
+  idleFrom?: number;
+  /** ADR-057 D4: reopened and not offered since; its next offer starts fresh with `sessionReset: 'reopen'`. */
+  reopened?: true;
+  /** ADR-057 D9: owner inbox choice. Only Later expires, and it applies to one result. */
+  review?: { kind: 'park'; endSeq: number } | { kind: 'later'; endSeq: number; until: number };
 }
 /** ADR-057 D4 / D9: why a thread's runtime session started fresh instead of resuming. */
 export type SessionResetReason = 'retarget' | 'reopen' | 'resume_failed' | 'runtime_changed' | 'account_changed' | 'profile_changed';
@@ -85,7 +94,7 @@ export const THREAD_OPEN_LIMIT = 4;
 export const THREAD_MESSAGE_LIMIT = 8;
 /** D9: max open non-`main` threads of one Bot that have open work (`working`, `waiting`, `needs_you`). */
 export const BOT_ACTIVE_THREADS_MAX = 16;
-/** D9: `idle` `owner`/`bot`/`delegation` threads auto-close once their last Turn's `endedAt` is older than 7 days. */
+/** D9: `idle` `owner`/`bot`/`delegation` threads auto-close after 7 days in `idle` (see `Thread.idleFrom`). */
 export const THREAD_AUTO_CLOSE_MS = 7 * 24 * 60 * 60 * 1000;
 /** D4: the Turns of the opening thread that a `bot` thread's first Turn gets as background. */
 export const THREAD_BACKGROUND_TURNS = 8;
@@ -106,7 +115,7 @@ export const REACTION_MAX_PER_MESSAGE = 8;
 export type ThreadErrorCode = 'thread_not_found' | 'thread_closed' | 'thread_open' | 'main_thread' | 'routine_open' | 'invalid_title'
   | 'invalid_reason' | 'invalid_text' | 'provider_unavailable' | 'not_main_thread' | 'not_own_thread'
   | 'thread_bot_mismatch' | 'message_not_found' | 'content_mismatch' | 'not_forwardable' | 'not_reactable' | 'thread_budget_exhausted'
-  | 'thread_message_budget_exhausted' | 'bot_active_thread_limit' | 'forward_limit' | 'watch_open' | 'invalid_emoji' | 'reaction_limit';
+  | 'thread_message_budget_exhausted' | 'budget_exhausted' | 'bot_active_thread_limit' | 'forward_limit' | 'watch_open' | 'invalid_emoji' | 'reaction_limit';
 /**
  * A refused thread command or action. `code` is stable; the message names no model text. A refused outcome action records
  * `code` as its rejection reason.
@@ -228,7 +237,7 @@ type OverviewTurnRow = Pick<Turn, 'botId' | 'threadId'>
 const cutCodePoints = (text: string, max: number): string => [...text].slice(0, max).join('');
 /**
  * ADR-057 D5 / D7 R5 / D9: the single source of truth for `main`'s `threads` overview and every thread-target enum
- * (`forward_to_thread`, `message_thread`, `resolve_thread`, `retitle_thread`, `retarget_thread`).
+ * (`forward_to_thread`, `message_thread`, `retitle_thread`, `retarget_thread`).
  * Lists all `needs_you` open non-`main` threads of `botId` first, then the most recently active remaining open non-`main`
  * threads, capped at `THREAD_OVERVIEW_MAX` (16, shared with `BOT_ACTIVE_THREADS_MAX`).
  */
@@ -450,6 +459,59 @@ export interface ThreadRuntimeFacts {
   /** Explicit side-fact override for runtime session reset. */
   readonly sessionReset?: ThreadSessionReset;
 }
+/** Summary facts of one `ask_user` question of a thread, for Host projections (ADR-0082). */
+export interface ThreadQuestionFact {
+  readonly id: string;
+  readonly turnId: string;
+  readonly answerKind: Question['value']['answerKind'];
+  readonly undoable?: boolean;
+  readonly expiresAt?: number;
+  readonly default?: string;
+  readonly answer?: string;
+  readonly answeredBy?: QuestionAnsweredBy;
+  readonly answeredAt?: number;
+  readonly closed?: true;
+}
+/** Projects one stored `Question` into its Host-readable `ThreadQuestionFact`. */
+export function questionFact(question: Question): ThreadQuestionFact {
+  const choice = question.value.answerKind === 'single_choice' ? question.value : undefined;
+  return {
+    id: question.id,
+    turnId: question.turnId,
+    answerKind: question.value.answerKind,
+    ...(choice === undefined ? {} : { undoable: choice.undoable }),
+    ...(question.expiresAt === undefined ? {} : { expiresAt: question.expiresAt }),
+    ...(choice?.expires === undefined ? {} : { default: choice.expires.default }),
+    ...(question.answer === undefined ? {} : { answer: question.answer }),
+    ...(question.answeredBy === undefined ? {} : { answeredBy: question.answeredBy }),
+    ...(question.answeredAt === undefined ? {} : { answeredAt: question.answeredAt }),
+    ...(question.closed ? { closed: true as const } : {}),
+  };
+}
+/** Summary facts of one `confirmable_action` card of a thread, for Host projections (ADR-0082). */
+export interface ThreadCardFact {
+  readonly id: string;
+  readonly turnId: string;
+  readonly action: string;
+  readonly summary: string;
+  readonly state: Card['state'];
+  readonly expiresAt: number;
+  readonly decidedAt?: number;
+  readonly conclusion?: Card['conclusion'];
+}
+/** Projects one stored `Card` into its Host-readable `ThreadCardFact`. */
+export function cardFact(card: Card): ThreadCardFact {
+  return {
+    id: card.id,
+    turnId: card.turnId,
+    action: card.action.action,
+    summary: card.action.summary,
+    state: card.state,
+    expiresAt: card.expiresAt,
+    ...(card.decidedAt === undefined ? {} : { decidedAt: card.decidedAt }),
+    ...(card.conclusion === undefined ? {} : { conclusion: card.conclusion }),
+  };
+}
 /**
  * Everything `threadStatus` reads (ADR-057 D9). The Host builds it from the ledger, K4 and runtime scheduler;
  * `turns` are this thread's Turns in ledger order.
@@ -458,8 +520,12 @@ export interface ThreadFacts extends ThreadRuntimeFacts {
   turns: readonly ThreadTurnFact[];
   /** Unanswered ask_user questions of this thread, oldest first. */
   questions: readonly string[];
+  /** All ask_user questions of this thread (open and answered) with undoability, expiry and answerer facts (ADR-0082). */
+  readonly questionFacts?: readonly ThreadQuestionFact[];
   /** Pending confirmation cards of this thread, oldest first. */
   cards: readonly string[];
+  /** All confirmation cards of this thread with state, expiry and decision timestamp facts (ADR-0082). */
+  readonly cardFacts?: readonly ThreadCardFact[];
   /** Open delegations that this thread started. */
   delegations: readonly string[];
   /** This thread's open input batch. */
@@ -620,6 +686,9 @@ export function stateThreadFacts(
   const lastViewedSeq = options?.viewer !== undefined
     ? views?.[options.viewer]
     : views && Object.keys(views).length ? Math.max(...Object.values(views)) : undefined;
+  const thread = state.threads[threadId];
+  const threadQuestions = Object.values(state.questions ?? {}).filter(q => inThread(q.turnId));
+  const threadCards = Object.values(state.cards ?? {}).filter(c => inThread(c.turnId));
   return {
     turns: turns.map(turn => {
       const note = outcomeStatusNote(turn.outcome);
@@ -637,9 +706,11 @@ export function stateThreadFacts(
         ...(turn.sessionReset === undefined ? {} : { sessionReset: turn.sessionReset }),
       };
     }),
-    questions: Object.values(state.questions ?? {}).filter(q => q.answer === undefined && !q.closed && inThread(q.turnId)).map(q => q.id),
-    cards: Object.values(state.cards ?? {}).filter(c => c.state === 'pending' && inThread(c.turnId)).map(c => c.id),
-    actions: Object.values(state.cards ?? {}).filter(c => c.state === 'confirmed' && c.result === undefined && c.error === undefined && inThread(c.turnId)).map(c => c.id),
+    questions: threadQuestions.filter(q => q.answer === undefined && !q.closed).map(q => q.id),
+    questionFacts: threadQuestions.map(questionFact),
+    cards: threadCards.filter(c => c.state === 'pending').map(c => c.id),
+    cardFacts: threadCards.map(cardFact),
+    actions: threadCards.filter(c => c.state === 'confirmed' && c.result === undefined && c.error === undefined).map(c => c.id),
     delegations: Object.values(state.delegations ?? {}).filter(d => !d.verdict && inThread(d.fromTurnId)).map(d => d.id),
     ...(batch ? { batch: { id: batch.id, sealAt: batch.sealAt } } : {}),
     ...(running === undefined ? {} : { running }),

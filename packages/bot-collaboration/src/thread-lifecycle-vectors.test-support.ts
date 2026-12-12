@@ -347,7 +347,7 @@ export function threadLifecycleVectors({ describe, it, expect }: VectorTestApi, 
         expect(published.filter(id => id.startsWith('thread-cleanup:'))).toHaveLength(4);
       });
 
-      it('D7 close disposition: running Turn finishes first, then emits ready cleanup intent and clears session', () => {
+      it('D7 close disposition: the session moves to the cleanup intent, which waits for the running Turn', () => {
         const state = makeState();
         const tid = openOwnerThread(state, 'main', { requestId: 'run', title: 'Work' }, 0);
         state.threads[tid]!.session = { provider: 'default', runtimeId: 'claude', profileRevision: '1', sessionRef: 'sess-1' };
@@ -365,14 +365,15 @@ export function threadLifecycleVectors({ describe, it, expect }: VectorTestApi, 
         expect(Object.values(state.threadCleanups ?? {})).toEqual([expect.objectContaining({
           threadId: tid, status: 'waiting_turn', waitingTurnIds: ['rt1'], session: { provider: 'default', runtimeId: 'claude', profileRevision: '1', sessionRef: 'sess-1' },
         })]);
+        // The close moves the session to its cleanup intent: a closed thread holds none.
+        expect(state.threads[tid]).not.toHaveProperty('session');
         // Before Turn concludes, settleThreadCleanups changes nothing.
         expect(settleThreadCleanups(state, 1_500, id => { published.push(id); })).toEqual([]);
-        // Once Turn concludes, settleThreadCleanups promotes to ready, clears Thread.session, and publishes cleanup projection.
+        // Once Turn concludes, settleThreadCleanups promotes to ready and publishes the cleanup projection.
         runningTurn.status = 'succeeded'; runningTurn.conclusion = 'succeeded'; runningTurn.endSeq = ++state.sequence; runningTurn.endedAt = 2_000;
         const promoted = settleThreadCleanups(state, 2_000, id => { published.push(id); });
         expect(promoted).toHaveLength(1);
         expect(promoted[0]).toMatchObject({ threadId: tid, status: 'ready', readyAt: 2_000, session: { sessionRef: 'sess-1' } });
-        expect(state.threads[tid]).not.toHaveProperty('session');
         expect(published).toEqual([`thread-cleanup:${promoted[0]!.id}`]);
         expect(readyThreadCleanups(state)).toHaveLength(1);
         expect(completeThreadCleanup(state, promoted[0]!.id)).toBe(true);
@@ -684,7 +685,7 @@ export function threadLifecycleVectors({ describe, it, expect }: VectorTestApi, 
         expect(rootBudgetExhausted(state, 'r1', { maxCost: 0.5 }, 2_000)).toBe(true);
         settleRootBudget(state, 'r1', 'exec-1', { durationMs: 3_000, cost: 0.4 });
         settleRootBudget(state, 'r1', 'exec-1', { durationMs: 99_000, cost: 99 }); // idempotent
-        expect(rootBudgetSpent(state, 'r1', 10_000)).toEqual({ durationMs: 3_000, cost: 0.4, settledDurationMs: 3_000, settledCost: 0.4 });
+        expect(rootBudgetSpent(state, 'r1', 10_000)).toEqual({ durationMs: 3_000, cost: 0.4, tokens: 0, settledDurationMs: 3_000, settledCost: 0.4, settledTokens: 0 });
         expect(rootBudgetExhausted(state, 'r1', DEFAULT_ROOT_BUDGET, 10_000)).toBe(false);
 
         // Cost cap triggers budget_exhausted even when duration is far under 2 h.

@@ -429,10 +429,14 @@ function projectInlineApproval(raw: unknown): InlineApproval | undefined {
   if (!isPlainRecord(raw) || typeof raw.approvalId !== 'string' || typeof raw.undoability !== 'string' || !UNDOABILITIES.has(raw.undoability)) {
     return undefined;
   }
+  const tool = isPlainRecord(raw.tool) && typeof raw.tool.server === 'string' && typeof raw.tool.tool === 'string'
+    ? { server: raw.tool.server, tool: raw.tool.tool }
+    : undefined;
   return {
     approvalId: raw.approvalId,
     undoability: raw.undoability as InlineApproval['undoability'],
     ...(typeof raw.summary === 'string' ? { summary: raw.summary } : {}),
+    ...(tool !== undefined ? { tool } : {}),
   };
 }
 
@@ -452,7 +456,7 @@ function projectThreadReason(raw: unknown): ThreadReason | undefined {
     case 'question': {
       if (typeof raw.questionId !== 'string' || typeof raw.question !== 'string') return undefined;
       let choice: Extract<ThreadReason, { kind: 'question' }>['choice'];
-      if (isPlainRecord(raw.choice) && Array.isArray(raw.choice.options) && typeof raw.choice.recommended === 'string') {
+      if (isPlainRecord(raw.choice) && Array.isArray(raw.choice.options) && typeof raw.choice.recommended === 'string' && typeof raw.choice.undoable === 'boolean') {
         const options: Array<{ readonly id: string; readonly label: string; readonly consequence?: string }> = [];
         for (const opt of raw.choice.options) {
           if (!isPlainRecord(opt) || typeof opt.id !== 'string' || typeof opt.label !== 'string') continue;
@@ -462,7 +466,13 @@ function projectThreadReason(raw: unknown): ThreadReason | undefined {
             ...(typeof opt.consequence === 'string' ? { consequence: opt.consequence } : {}),
           });
         }
-        choice = { options, recommended: raw.choice.recommended };
+        choice = {
+          options,
+          recommended: raw.choice.recommended,
+          undoable: raw.choice.undoable,
+          ...(isFiniteNumber(raw.choice.expiresAt) ? { expiresAt: raw.choice.expiresAt } : {}),
+          ...(typeof raw.choice.default === 'string' ? { default: raw.choice.default } : {}),
+        };
       }
       return {
         kind: 'question',
@@ -482,7 +492,7 @@ function projectThreadReason(raw: unknown): ThreadReason | undefined {
         undoability: raw.undoability as ThreadApproval['undoability'],
       };
     case 'action':
-      if ((raw.subject !== 'watch' && raw.subject !== 'bot' && raw.subject !== 'secret' && raw.subject !== 'other') || typeof raw.target !== 'string') {
+      if ((raw.subject !== 'watch' && raw.subject !== 'bot' && raw.subject !== 'rule_proposal' && raw.subject !== 'secret' && raw.subject !== 'other') || typeof raw.target !== 'string') {
         return undefined;
       }
       return { kind: 'action', subject: raw.subject, target: raw.target };
@@ -715,7 +725,7 @@ function projectModelChoice(raw: unknown): ModelChoice | undefined {
 function projectQuestion(raw: unknown): Question['value'] | undefined {
   if (!isPlainRecord(raw) || typeof raw.question !== 'string') return undefined;
   if (raw.answerKind === 'text') return { question: raw.question, answerKind: 'text' };
-  if (raw.answerKind === 'single_choice' && Array.isArray(raw.options) && typeof raw.recommended === 'string') {
+  if (raw.answerKind === 'single_choice' && Array.isArray(raw.options) && typeof raw.recommended === 'string' && typeof raw.undoable === 'boolean') {
     const options: Array<{ readonly id: string; readonly label: string; readonly consequence?: string }> = [];
     for (const option of raw.options) {
       if (!isPlainRecord(option) || typeof option.id !== 'string' || typeof option.label !== 'string') continue;
@@ -725,11 +735,16 @@ function projectQuestion(raw: unknown): Question['value'] | undefined {
         ...(typeof option.consequence === 'string' ? { consequence: option.consequence } : {}),
       });
     }
+    const expires = isPlainRecord(raw.expires) && isFiniteNumber(raw.expires.minutes) && typeof raw.expires.default === 'string'
+      ? { minutes: raw.expires.minutes, default: raw.expires.default }
+      : undefined;
     return {
       question: raw.question,
       answerKind: 'single_choice',
       options,
       recommended: raw.recommended,
+      undoable: raw.undoable,
+      ...(expires === undefined ? {} : { expires }),
     };
   }
   return undefined;
@@ -833,6 +848,10 @@ function projectCardSubject(raw: unknown): CardSubject | undefined {
   switch (raw.kind) {
     case 'secret':
       return typeof raw.name === 'string' ? { kind: 'secret', name: raw.name } : undefined;
+    case 'rule_proposal':
+      return typeof raw.botId === 'string' && typeof raw.action === 'string' && typeof raw.reason === 'string'
+        ? { kind: 'rule_proposal', botId: raw.botId, action: raw.action, reason: raw.reason }
+        : undefined;
     case 'other':
       // Drop CardItem.subject other.draft by default (untyped action draft JSON).
       return typeof raw.action === 'string' ? ({ kind: 'other', action: raw.action } as unknown as CardSubject) : undefined;
@@ -1030,7 +1049,10 @@ function projectConversationItem(raw: unknown): PhoneConversationItem | undefine
         key: raw.key,
         id: raw.id,
         question,
+        ...(isFiniteNumber(raw.expiresAt) ? { expiresAt: raw.expiresAt } : {}),
         ...(typeof raw.answer === 'string' ? { answer: raw.answer } : {}),
+        ...(raw.answeredBy === 'owner' || raw.answeredBy === 'expiry' ? { answeredBy: raw.answeredBy } : {}),
+        ...(isFiniteNumber(raw.answeredAt) ? { answeredAt: raw.answeredAt } : {}),
         ...(raw.closed === true ? { closed: true as const } : {}),
       };
     }
@@ -1094,11 +1116,14 @@ function projectConversationItem(raw: unknown): PhoneConversationItem | undefine
         summary: raw.summary,
         phase: raw.phase as Extract<ConversationItem, { kind: 'card' }>['phase'],
         expiresAt: raw.expiresAt,
+        ...(isFiniteNumber(raw.decidedAt) ? { decidedAt: raw.decidedAt } : {}),
         ...(isFiniteNumber(raw.deadlineAt) ? { deadlineAt: raw.deadlineAt } : {}),
         ...(typeof raw.error === 'string' ? { error: 'Card action failed' } : {}),
         ...(typeof raw.runEnd === 'string' && CARD_RUN_ENDS.has(raw.runEnd)
           ? { runEnd: raw.runEnd as Extract<ConversationItem, { kind: 'card' }>['runEnd'] }
           : {}),
+        ...(raw.confirmedBy === 'owner' || raw.confirmedBy === 'rule' ? { confirmedBy: raw.confirmedBy } : {}),
+        ...(typeof raw.confirmedRuleId === 'string' ? { confirmedRuleId: raw.confirmedRuleId } : {}),
       };
     }
     default:
@@ -1186,6 +1211,7 @@ function projectBoardView(raw: BoardView): PhoneBoardView | typeof BLOCKED {
     models,
     groups,
     needsYou: raw.needsYou,
+    topicNeedsYou: [],
     ...(bot !== undefined ? { bot } : {}),
     ...(thread !== undefined ? { thread } : {}),
     busy: raw.busy,

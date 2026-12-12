@@ -24,7 +24,7 @@ import { SidebarToggle } from "../shell/SidebarToggle.tsx";
 import { InspectorShowButton } from "../shell/InspectorToggle.tsx";
 import { NoBotsHero } from "../shell/EmptyStates.tsx";
 import { BotAvatar } from "../../components/index.ts";
-import { Badge, Button, Card, Icon, Item, ItemContent, ItemMedia, SERIF, SERIF_READING, Spinner, cn, focusRing, motion } from "../../ui/index.ts";
+import { Badge, Button, Card, Icon, Item, ItemContent, ItemMedia, SERIF, Spinner, cn, focusRing, motion } from "../../ui/index.ts";
 
 /** The most recent results the overview shows. */
 const RESULT_LIMIT = 4;
@@ -130,7 +130,7 @@ function Overview() {
         <Text role="header" accessibilityLevel={2} class={`${SERIF} text-3xl font-semibold text-foreground`}>{greeting()}</Text>
         <Text testID="overview-summary" class="text-sm text-muted-foreground">{summary()}</Text>
       </View>
-      <Inbox threads={boardThreads()} unloaded={unloadedAsks()} />
+      <Inbox threads={boardThreads()} unloaded={unloadedAsks()} reviews={boardView()?.reviews ?? []} />
       <Section testID="overview-bots" title={t("overview.botsTitle")}>
         <View role="list" accessibilityLabel={t("overview.botsTitle")} class="gap-0.5">
           <Each of={overviewBots()} key={(bot) => bot.id}>
@@ -244,7 +244,7 @@ function BotSummaryRow(props: { bot: BotView }) {
           </Text>
         </View>
         <If when={words()}>
-          {(text) => <Text class={`${SERIF_READING} text-sm text-foreground line-clamp-2`}>{text()}</Text>}
+          {(text) => <Text class="text-sm leading-relaxed text-foreground line-clamp-2">{text()}</Text>}
         </If>
         <If when={facts().length > 0}>
           <Text class="text-xs text-muted-foreground">{facts().join(" · ")}</Text>

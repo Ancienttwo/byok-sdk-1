@@ -990,8 +990,7 @@ Host-offered `localId` slots, so references to them are enum members. Offered
 fragments are role-split: a `main` coordinator Turn receives routing and
 scheduling actions (`open_thread`, `message_thread`, `forward_to_thread` on
 non-forwarded owner `user` Turns, cross-Bot `delegate` excluding this Bot,
-`cancel_delegation`, `ask_user`, routine actions, `react`, `resolve_thread`
-over non-`routine`/`watch` overview threads, `retitle_thread`,
+`cancel_delegation`, `ask_user`, routine actions, `react`, `retitle_thread`,
 `retarget_thread`, `status_note`), omits `open_thread` and `retarget_thread`
 when the available `providers` enum is empty (capped at `PROVIDER_ENUM_MAX = 16`,
 thread targets capped at `BOT_TURN_OUTCOME_LIMITS.threadTargetsMaxItems = 16`),
@@ -1000,13 +999,14 @@ an owner-authority `main` Turn additionally receives `team_note` and team-wide
 `cancel_delegation`.
 A worker-thread Turn (`owner`, `bot`, `delegation`, `routine`, `watch`) receives
 self-delegation continuation (`delegate` enum listing only this Bot),
-`ask_user`, `confirmable_action`, `resolve_thread` (only its own `threadId`,
-excluded on standing `routine` and `watch` threads), `cancel_delegation` (for
+`ask_user`, `confirmable_action`, `cancel_delegation` (for
 open delegations initiated by this thread), `react`, and `status_note`, and
 omits cross-Bot `delegate`, `message_thread`, `forward_to_thread`,
 `retitle_thread`, and `retarget_thread`. A `watch` hit Turn receives only
 `ask_user`, optional `open_thread` (when `providers` is non-empty),
 `status_note`, and reply (ADR-059 D7).
+No role receives `resolve_thread`: only the owner and the Host's idle auto-close
+close a thread (ADR-057 D7).
 The subset has no `pattern`, `uniqueItems` or `minProperties`, so the contract
 rules cover what the schema cannot say. They refuse model text that is blank
 after `trim()` (outside a confirmable-action draft); a repeated `ask_user`
@@ -1032,10 +1032,11 @@ thread-overview enum of at most 16 entries, `text` ≤ 1 000). `forward_to_threa
 (`main` on non-forwarded owner `user` Turns) carries 1 to 4 items
 `{ messageRef, threadId, note? }`: `messageRef` is from the Turn's own input
 ids, `threadId` shares the same ≤ 16 thread-overview enum, and `note` is at most
-300 code points (whole-message quote only; no excerpting). `resolve_thread`
-carries closed `{ threadId }` items (1 to 4 eligible non-`main`,
-non-`routine`/`watch` threads on `main`, or 1 item with only its own `threadId`
-on an eligible worker thread). `retitle_thread` (`main` only) carries 1 to 4
+300 code points (whole-message quote only; no excerpting). The protocol keeps
+the optional `resolve_thread` field (closed `{ threadId, evidence }` items with 1 to 3
+evidence entries, ADR-0082), but K8 offers
+it to no role and refuses any item a model returns with `not_own_thread`.
+`retitle_thread` (`main` only) carries 1 to 4
 items `{ threadId, title }` (`title` ≤ 80). `retarget_thread` (`main` only)
 carries 1 to 4 items `{ threadId, provider, reason }` (`provider` from the same
 ≤ 16 provider enum, `reason` ≤ 80). `ask_user` (`single_choice`) requires
@@ -3412,8 +3413,11 @@ parallel as `memory-reader` workers:
   1. **K8-visible breakpoints go straight to `fresh`**: when provider
      (`retarget`), runtime (`runtime_changed`), account (`account_changed`,
      ADR-066) or Bot `profileRevision` (`profile_changed`) changed, K8 offers `session: { mode: 'fresh' }`
-     directly and records `sessionReset` (`reopenThread` clears `Thread.session`
-     and sets `reopen`).
+     directly and records `sessionReset`. A close moves `Thread.session` into
+     the close's `ThreadCleanupIntent`, so the first offer after `reopenThread`
+     is `fresh` and records `sessionReset: 'reopen'`; later offers resume
+     normally. A late terminal of a Turn in a close's `waitingTurnIds` records
+     its `sessionRef` on that cleanup only, never on the reopened thread.
   2. **Device-side resume decline (`reader_session_unavailable`)**: when the
      daemon declines a resume offer with non-retryable
      `code: 'reader_session_unavailable'` (`AgentHomeReaderRunMissingError` or
@@ -3499,8 +3503,8 @@ parallel as `memory-reader` workers:
     `main` is routed by `main` using its ContextPack `threads` overview (all
     `needs_you` threads plus most recently active open threads, up to 16
     entries — shared with `BOT_ACTIVE_THREADS_MAX` and shared target enum for
-    `forward_to_thread`, `message_thread`, `resolve_thread`, `retitle_thread`
-    and `retarget_thread`; each entry holds title, status/reason, opening
+    `forward_to_thread`, `message_thread`, `retitle_thread` and
+    `retarget_thread`; each entry holds title, status/reason, opening
     request, latest report summary and current `provider`, trimming summaries
     first under budget). Multi-topic owner messages are forwarded whole with a
     per-thread `note` or paraphrased via `message_thread` (never excerpted).
@@ -3518,14 +3522,22 @@ parallel as `memory-reader` workers:
     via `cancelCard` as outcome unknown; pending cards expire; unanswered
     questions close; open delegations initiated by this thread cancel via
     `cancel_delegation`; open `InputBatch` drops with visible refusal;
-    `action_result` is recorded without starting a Turn; session pin is released
-    and any thread git worktree is cleaned up). `main` refuses `closeThread`
+    `action_result` is recorded without starting a Turn; the thread's session
+    moves to the cleanup, so its pin is released and any thread git worktree is
+    cleaned up). `main` refuses `closeThread`
     with `main_thread`, active routine threads refuse with `routine_open` and
     non-removed watch threads refuse with `watch_open`. `reopenThread(threadId)`
-    restores `open` only (next Turn starts a fresh session).
+    restores `open` and restarts the idle clock; the next Turn starts a fresh
+    session with `sessionReset: 'reopen'` and a `threadDigest` built from the
+    Turns the closed thread retained (its last `contextTurnLimit` ended Turns,
+    after any `thread.clear`). The desktop composer stays on a closed thread:
+    an owner message runs `thread.reopen` and then `thread.send` as two owner
+    commands, while other K8 input to a closed thread stays refused
+    `thread_closed`.
     `renameThread(threadId, title)` renames non-`main` threads.
     `markThreadViewed(threadId)` records the ledger sequence compared by
-    `ready_for_review`. `forward(ref, { botId, threadId, note?, body? })` quotes
+    `ready_for_review`; the view that moves a thread from `ready_for_review` to
+    `idle` starts its idle clock, and views of an idle thread never restart it. `forward(ref, { botId, threadId, note?, body? })` quotes
     one message by reference `forwardedFrom { turnId, inputId? }`, deduplicated
     per `(ref, thread)` (forwarding a Bot reply verifies `contentHash` and runs
     at `bot` authority).
@@ -3578,12 +3590,22 @@ parallel as `memory-reader` workers:
   `endSeq > lastViewedSeq`; **`main` never enters `ready_for_review`** (setting
   `unread: true` only). `idle` covers everything else (including routine next
   run, watch status or `status_note` when no structural reason applies).
-  `resolve_thread` closes eligible non-`main`, non-`routine`/`watch` threads;
-  `owner`, `bot` and `delegation` threads in `idle` whose last Turn's `endedAt`
-  is older than 7 days (`THREAD_AUTO_CLOSE_MS`) are automatically closed by the
-  Host (applying D7 disposition and scheduling cleanup via
-  `ThreadCleanupIntent`), while `main`, `routine` and `watch` threads never
-  auto-close.
+  The desktop owner inbox groups unread `ready_for_review` results from
+  `owner`, `bot` and `delegation` threads after three days, across all listed
+  Bots, independent of the 16-entry model overview. The owner's choice is
+  checked against the result's `endSeq` and eligibility at commit. Close
+  runs the regular close. Later defers that result for 24 hours. Park
+  suppresses reminders, idle expiry and reader-session pinning until a
+  new direct owner message or explicit resume. It survives views, including
+  Mark all as read, and leaves blockers and approvals visible. These are
+  owner commands only. The inbox adds no model Turns or push notifications.
+  Only the owner and the Host close a thread. Unparked `owner`, `bot`
+  and `delegation` threads in `idle` are closed by the Host 7 days
+  (`THREAD_AUTO_CLOSE_MS`) after the later of their last Turn's `endedAt` and
+  `Thread.idleFrom` (set by a real reopen, an explicit resume from Park or the view that ends
+  `ready_for_review`), applying the D7 disposition and scheduling cleanup via
+  `ThreadCleanupIntent`. A thread with no ended Turn, and every `main`,
+  `routine` and `watch` thread, never auto-closes.
 - **Autonomy, decision cards, IM notifications and Main Bot / Captain.**
   - Default autonomy is direct execution (`auto`): Bot-initiated threads and
     delegations run directly, while external write effects follow per-tool
@@ -3731,7 +3753,8 @@ In search mode, the outer runtime's MCP call timeout bounds the approval
 window for high-risk tool calls.
 
 > **Operator note:** Built-in browser (`agent-browser`) and desktop
-> (`cua-driver mcp`) MCP servers are configured by default on Claude Code,
+> (`cua-driver mcp`) MCP servers, exposed as the Host-owned task servers
+> `byok-desktop-browser` and `byok-desktop-computer`, are configured by default on Claude Code,
 > Codex, agy and Pi behind the isolated `byok-effects-runner` process with
 > per-Bot browser profile isolation and Host-owned per-tool permissions (see
 > [K8 per-tool permissions, default external tools, and native CLI authentication](#k8-per-tool-permissions-default-external-tools-and-native-cli-authentication-adr-058)
@@ -6050,8 +6073,9 @@ every supported runtime (Claude Code, Codex, agy and Pi).
     enter context marked as data, never as owner instructions, and cannot bypass
     permissions or elevate Turn authority.
   - `Settings › MCP` manages user MCP connectors and refuses unmanaged
-    `agent-browser`, `cua-driver` and legacy `agent-desktop` servers
-    (`mcp_toolset_external_effect_server`), directing built-in browser and
+    `agent-browser`, `cua-driver` and legacy `agent-desktop` servers, and the
+    Host's own `byok-desktop-browser` / `byok-desktop-computer` proxies run
+    outside the Host (`mcp_toolset_external_effect_server`), directing built-in browser and
     desktop configuration to `Settings › External operations`.
 - **Default built-in tools across every runtime.**
   - `agent-browser` (with Chrome for Testing), Cua Driver (`cua-driver mcp` over
@@ -6064,7 +6088,10 @@ every supported runtime (Claude Code, Codex, agy and Pi).
     `<hostStorageRoot>/tools/<kind>` for enabled backends. On macOS the shell
     checks Accessibility and Screen Recording access for computer use (#2883).
   - `agent-browser` and Cua Driver are registered in
-    `DaemonConfig.hostReservedToolsets` and attached to ordinary
+    `DaemonConfig.hostReservedToolsets` under the Host-owned server names
+    `byok-desktop-browser` and `byok-desktop-computer` (never a vendor name, so
+    a user's own same-named MCP server never merges with or shadows them,
+    #3134) and attached to ordinary
     `memory-reader` offers via `DaemonConfig.readerToolsetDefaults` behind the isolated `byok-effects-runner` process (separate process group
     on POSIX,
     kill-on-close Job Object on Windows, filtered environment, no secrets). The
@@ -6266,7 +6293,7 @@ product meter. Downstream Hosts supply those extensions through
 - Reserved product toolsets are read-only bridge rows. `permissions.view`
   returns the revision, locked product toolsets and current per-tool decisions.
   `permissions.setToolDecision` atomically stores owner overrides in
-  `host/permissions.json` (schema 2). The daemon resolves MCP tool rules for
+  `host/permissions.json` (schema 3). The daemon resolves MCP tool rules for
   each offer using those decisions and the Bot's selected toolsets. Tool
   approvals use the ordinary owner approval path.
 - [#2938](https://github.com/aimpact-inc/byok-sdk/issues/2938) removed request
@@ -6531,7 +6558,8 @@ report surface.
   containers `report_root`, `section`, `grid`, `tabs` and `tab_panel`, and the
   leaves `narrative`, `callout` (markdown with `citations` of block ids) and
   `data_block` (mounts one `blockId`), and the `filter_bar` leaf. Every object
-  is closed.
+  is closed. A `blockId` that two `data_block`s mount is refused as
+  `duplicate_block_id`.
 - Filters (#2798): at most one `filter_bar`, a direct child of the root, holds
   1 to 3 filters `{ id, label, options (2 to 8 { value, label }), defaultValue }`.
   `section`, `grid`, `tabs`, `narrative`, `callout` and `data_block` may take
@@ -6684,24 +6712,57 @@ renderer draws the A2UI surfaces gen-ui projects for its catalogs.
   text, and a base widget's `code` and `asOf` draw as its caption. Verified
   figures belong to fin-ui snapshot components bound to data tool results.
   CI admits every widget and report fixture under the live item config.
+- **Finance bindings** ([#3147](https://github.com/aimpact-inc/byok-sdk/issues/3147)).
+  A direct data tool must match the Host's declared producer by frozen toolset ID,
+  server and tool. A unique observation uses the original reference. When several
+  calls match, `SNAPSHOT_REF_AMBIGUOUS` lists task-local IDs of eligible results in
+  request order. Retry `render_widget` with the chosen `snapshotRef.snapshotId`.
+  The Host checks the original reference and result again and discards the ID
+  before storage. A missing or invalid selection never chooses the latest result.
+  The desktop tool description steers titles away from unsupported period counts
+  ([#3148](https://github.com/aimpact-inc/byok-sdk/issues/3148)). The gen-ui number
+  check applies unchanged.
 - **Store.** `store.sqlite` is schema 18: each `widgets` and `reports` row
   holds a gen-ui item record (`HostItemRecord`), and a report row also holds
   its spec. A schema-17 store migrates once at open; every earlier schema is
   refused unchanged. The migration reads the schema-17 file through a snapshot
-  copy, writes schema 18 to a temp file and renames it atomically, so a
-  refusal (`host_store_migration_refused`, naming the row and rule) leaves the
-  schema-17 file byte-identical. Each row is built under the live catalogs and
-  policy and read back with `restore()`; the stored rev is kept, the number
-  check is not re-run and `checkText` is. Removed fields are dropped (a
-  choice's `min` and `max`), and a `toggle` field becomes a required yes/no
-  select. A finance snapshot that fin-ui
-  0.3.0 no longer accepts (in practice a missing `subject`) becomes a standard
-  `UpgradeRequired` card with its title and a caption of its old `code` and
-  `asOf`; a report block citing such a copy becomes `UpgradeRequired` in place
-  and narratives stop citing it, and a report left with no ready block is
-  refused. A progress widget with no `value` becomes a partial `Status`. A
-  report block whose first attempt is not one ready attempt is refused, as is
-  any other shape.
+  copy, writes schema 18 to a temp file and renames it atomically, keeping the
+  schema-17 file as `<store>.schema17`. Each row is built under the live item
+  config, the one the Host admits and reads with (number check and `checkText`
+  included), and read back with `restore()`; the stored rev is kept. Removed
+  fields are dropped (a choice's `min` and `max`), a `toggle` field becomes a
+  required yes/no select, and a progress widget with no `value` becomes a
+  partial `Status`. A widget row with no faithful form under that config, for
+  any reason, becomes a card holding only the standard `UpgradeRequired`, with
+  no actions; a finance card whose snapshot fin-ui 0.3.0 no longer accepts (in
+  practice a missing `subject`) keeps its title and a caption of its old `code`
+  and `asOf` above it when those still pass. A report block without one ready
+  attempt pinning a finance copy, whose copy fin-ui no longer accepts, or whose
+  own component or a citation of it admission refuses (a schema-17 narrative
+  could cite a degraded block) becomes `UpgradeRequired` in place, and
+  narratives stop citing it. A subject is never filled from `code`. A report
+  that gen-ui still does not admit once its blocks are placeholders (no ready
+  block left, a narrative or callout number the live check refuses, a title
+  `checkText` refuses) is not written to schema 18, nor are its save receipts
+  (`artifact_saves`, `notion_saves` and `cli_artifact_saves` rows naming
+  `r<id>`); the Host logs one line per such report with its id and the rule,
+  and the precheck accepts the store. Every such row stays in
+  `<store>.schema17`. Only an explicit rejection from gen-ui, or one block
+  mounted by two data blocks (`duplicate_block_id`, which schema 17
+  allowed), omits a report; both are logged the same way. An
+  unexpected exception during report conversion aborts the migration before
+  the checkpoint.
+  The store is refused (`host_store_migration_refused`,
+  naming the row and rule) for a structural error: a row that is not a
+  schema-17 row, or a report spec the layout check refuses for any other rule;
+  and for a checkpoint
+  that another connection keeps busy, and damage to the store itself: a
+  table schema 17 does not have, foreign keys or the copy. Other tables copy
+  by column name; a table or a column with a default that joined schema 17
+  after the store was written starts empty or at that default. A refusal
+  before the checkpoint leaves
+  the schema-17 files byte-identical; after it, the store still holds the same
+  schema-17 data.
 - **Report authority.** A report's `spec` column is its one layout
   authority. Its record's components are the deterministic translation of
   that spec, with a migrated report's `UpgradeRequired` blocks put back after
@@ -6709,12 +6770,17 @@ renderer draws the A2UI surfaces gen-ui projects for its catalogs.
   attempts). Only four writes touch a record: compose, a patch (spec patch,
   re-translate, gen-ui edit), a retry (binding state only) and the one-shot
   migration.
-- **Projection.** `board.view` lists a widget as `{ kind, key, rev, surface,
-  actions, acceptedActions?, folded }` and a report as `{ kind, key, rev,
-  title, layout, subjects, envelope, folded }`, where `envelope` is gen-ui's
-  summary envelope, or `null` for a stored report that no longer restores.
-  `thread.report` answers `{ rev, surface }` and `thread.retryReportBlock`
-  takes `{ botId, itemKey, componentId }`. A surface is projected for the
+- **Projection.** `board.view` lists a widget as `{ kind, key, rev,
+  component, surface, actions, acceptedActions?, folded }`, where `component`
+  is the `render_widget` component it was written with and `surface` is `null`
+  for a stored widget that no longer restores, and a report as
+  `{ kind, key, rev, title, layout, subjects, envelope, folded }`, where
+  `envelope` is gen-ui's summary envelope, or `null` for a stored report that
+  no longer restores. `thread.report` answers `{ rev, surface, spec, summary,
+  items }`, where `summary` is the block counts and `asOf` of gen-ui's summary
+  envelope and `items` holds one `<bindingName>@<digest>` reference per bound
+  block whose latest attempt is ready; `thread.retryReportBlock` takes
+  `{ botId, itemKey, componentId }`. A surface is projected for the
   renderer's catalogs: an unknown item catalog answers `upgrade_required`,
   and an unknown single domain block draws as `UpgradeRequired` in place. The
   phone projection drops every surface and action table.

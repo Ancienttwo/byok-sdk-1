@@ -27,6 +27,7 @@ import { composeHost, type ComposedHost, type HostCompositionOptions } from '../
 import { Conversation } from '../k8/conversation.ts';
 import { waitForTurnEnd } from '../../../../../scripts/testing/host-turn.ts';
 import { TASK_OBSERVATION_SOURCE } from '../genui/config.ts';
+import { widgetView } from '../genui/project.ts';
 import { defaultReportExtensions } from '../reports/defaults.ts';
 import type { ReportExtensions } from '../reports/extensions.ts';
 import { HostStore } from '../store/store.ts';
@@ -43,6 +44,9 @@ const progress = (value: number, replaces?: WidgetItemId): BaseModelArgs =>
   ({ component: 'progress', props: { label: 'Backfill', value }, ...(replaces === undefined ? {} : { replaces }) });
 
 const widgetServer = widgetTestServer();
+const snapshotSources = ['get_daily_bars', 'get_ttm_metrics', 'get_watchlist_changes'].map(tool => ({
+  toolsetId: 'findata', server: 'findata', tool,
+}));
 const THREAD_TITLE = 'Widget work';
 
 let root: string;
@@ -109,7 +113,7 @@ async function openHost(options: Pick<HostCompositionOptions, 'reportExtensions'
   const changed = vi.fn();
   const host: ComposedHost = await composeHost({
     productId: 'byok-widget-test', productName: 'BYOK Widget Test', releaseVersion: '0.0.1', storeDir: path.join(root, 'store'),
-    hostStorageRoot: path.join(root, 'home'), deviceCredentials: new InMemoryDeviceCredentialBackend(), widgetServer,
+    hostStorageRoot: path.join(root, 'home'), deviceCredentials: new InMemoryDeviceCredentialBackend(), widgetServer, snapshotSources,
     effectsRunner: { command: process.execPath, args: ['-e', '0'] }, effectsToolsFetch: offlineFetch, onChanged: changed,
     ...options,
   });
@@ -184,6 +188,8 @@ describe('render_widget through the real Host and child', { timeout: 60_000 }, (
         { name: 'patch_report', inputSchema: PATCH_REPORT_INPUT_SCHEMA }, { name: 'read_report', inputSchema: READ_REPORT_INPUT_SCHEMA },
       ]);
       expect(tools?.[0]?.description).toMatch(/no asOf/i);
+      expect(tools?.[0]?.description).toContain('Omit period counts in titles');
+      expect(tools?.[0]?.description).toContain('snapshotId');
       expect(tools?.[0]?.description).toMatch(/only metric_compare takes props\.metrics/i);
       expect(tools?.[0]?.description).toContain(`${FIN_UI_LIMITS.COMPARE_METRICS_MIN} to ${FIN_UI_LIMITS.COMPARE_METRICS_MAX}`);
       expect(tools?.[1]?.description).toMatch(/report_root/);
@@ -457,11 +463,10 @@ describe('render_widget through the real Host and child', { timeout: 60_000 }, (
 /**
  * A report registry for the real Host, where the stub runtime renders base widgets only: a progress widget of the Bot is
  * a block that draws a one-holder `Shareholding`, ready once the progress reaches 50 and empty before, and a retry reads
- * the widget again. It exercises the extension seam of `composeHost`; the public app's own registry refuses progress as
- * model-filled (see below).
+ * again the widget that the block's pinned request names. It exercises the extension seam of `composeHost`; the public
+ * app's own registry refuses progress as model-filled (see below).
  */
 function progressReports(store: HostStore): ReportExtensions {
-  const cited = new Map<string, string>();
   const holdersOf = (botId: string, widgetId: string | undefined) => {
     const source = widgetId === undefined ? undefined : store.widgetSource(botId, widgetId);
     const bar = source?.component === 'progress' ? source.record.components.find(({ component }) => component === 'Progress') : undefined;
@@ -482,11 +487,10 @@ function progressReports(store: HostStore): ReportExtensions {
         const widgetId = widgetIdOf(block.binding);
         const snapshot = holdersOf(scope.botId, widgetId);
         if (snapshot === undefined) return { ok: false, rule: 'block_ref_not_found' };
-        cited.set(block.blockId, widgetId!);
-        return { ok: true, value: { source: widgetId!, component: 'Shareholding', props: {}, snapshot } };
+        return { ok: true, value: { source: widgetId!, component: 'Shareholding', props: {}, snapshot, request: { widgetId: widgetId! } } };
       },
-      rerun: async (block, _attemptId, scope) => {
-        const snapshot = holdersOf(scope.botId, cited.get(block.bindingName));
+      rerun: async (_block, _attemptId, scope) => {
+        const snapshot = holdersOf(scope.botId, widgetIdOf(scope.request));
         return snapshot === undefined ? { kind: 'unavailable' } : { kind: 'snapshot', snapshotRoot: snapshot, sourceId: TASK_OBSERVATION_SOURCE };
       },
     },
@@ -580,6 +584,8 @@ describe('compose_report through the real Host and child', { timeout: 60_000 }, 
     const patched = await settle(() => handlers['thread.report']({ botId: WRITER.id, itemKey: 'r1' }));
     expect(surfaceOf(patched).dataModel.bindings).toEqual(surfaceOf(after).dataModel.bindings);
     expect(surfaceOf(patched).dataModel.status).toEqual(surfaceOf(after).dataModel.status);
+    // A retry and a patch keep the requests each held block pinned at compose.
+    expect(store.report(WRITER.id, 'r1')!.requests).toEqual({ b_done: { widgetId: 'w1' }, b_waiting: { widgetId: 'w2' } });
     await expect(settle(() => handlers['thread.report']({ botId: WRITER.id, itemKey: 'r2' }))).rejects.toMatchObject({ code: 'invalid_params' });
     await expect(handlers['thread.retryReportBlock']({ botId: WRITER.id, itemKey: 'r1', componentId: 'ghost' })).rejects.toMatchObject({ code: 'invalid_params' });
   });
@@ -595,8 +601,8 @@ describe('compose_report through the real Host and child', { timeout: 60_000 }, 
 
     // A record that gen-ui would refuse, written past it: a damaged store, or one that a stricter gen-ui reads.
     const damaged: WidgetCaller = { activeTurn: () => ({ id: 'damaged', botId: WRITER.id, source: 'answer', threadId }), inputRoot: () => undefined };
-    const { spec, record } = store.report(WRITER.id, 'r1')!;
-    const written = store.writeReport(damaged, id => ({ ok: true, value: { spec, record: {
+    const { spec, record, requests } = store.report(WRITER.id, 'r1')!;
+    const written = store.writeReport(damaged, id => ({ ok: true, value: { spec, requests, record: {
       ...record, itemId: id, components: record.components.map(component => component.component === 'Narrative' ? { ...component, text: 'The first backfill is at 99%.' } : component),
     } } }));
     expect(written).toEqual({ ok: true, value: { id: 'r2', rev: 1 } });
@@ -694,12 +700,12 @@ describe('finance observation resolution', () => {
   ] satisfies Array<[string, Observations, WidgetErrorCode, SnapshotRef?]>;
 
   it.each(cases)('refuses %s', (_name, index, error, ref = priceRef) => {
-    expect(resolveSnapshot(index, ref)).toMatchObject({ ok: false, failure: { error } });
+    expect(resolveSnapshot(index, ref, 'test-task', snapshotSources)).toMatchObject({ ok: false, failure: { error } });
   });
 
   it('names the servers a reference can use when its server is not one of them', () => {
     for (const server of ['findata_x', 'mcp__findata', 'toString']) {
-      expect(resolveSnapshot(observations([]), { ...priceRef, server })).toEqual({
+      expect(resolveSnapshot(observations([]), { ...priceRef, server }, 'test-task', snapshotSources)).toEqual({
         ok: false,
         failure: {
           error: 'SNAPSHOT_REF_UNRESOLVED', reason: 'unresolved', truncated: false,
@@ -709,16 +715,31 @@ describe('finance observation resolution', () => {
     }
   });
 
+  it('offers only paired successes and refuses reuse in another task, mismatched input and incomplete observations', () => {
+    const entries = [priceUse, priceResult, toolUse(priceRef, 'failed'), { ...priceResult, toolCallId: 'failed', isError: true }];
+    const refused = resolveSnapshot(observations(entries), priceRef, 'original', snapshotSources);
+    const ids = JSON.stringify(refused).match(/s_[a-f0-9]{24}/g) ?? [];
+    expect(ids).toHaveLength(1);
+    const retry = { ...priceRef, snapshotId: ids[0]! };
+    const denied = { ok: false, failure: { error: 'SNAPSHOT_REF_UNAVAILABLE' } };
+    expect(resolveSnapshot(observations(entries), retry, 'original', snapshotSources)).toEqual({ ok: true, value: price.payload });
+    expect(resolveSnapshot(observations(entries), retry, 'other', snapshotSources)).toMatchObject(denied);
+    expect(resolveSnapshot(observations(entries), { ...retry, input: {} }, 'original', snapshotSources)).toMatchObject(denied);
+    expect(resolveSnapshot(observations([...entries, omittedUse]), retry, 'original', snapshotSources)).toMatchObject(denied);
+    expect(resolveSnapshot(observations([...entries, priceResult]), retry, 'original', snapshotSources)).toMatchObject(denied);
+    expect(resolveSnapshot(observations(entries), retry, 'original', [])).toMatchObject(denied);
+  });
+
   it('takes structured content when text is also present', () => {
     const output = { ...structured(price.payload), content: [textContent('not JSON')] };
-    expect(resolveSnapshot(observations([priceUse, { ...priceResult, output }]), priceRef)).toEqual({ ok: true, value: price.payload });
+    expect(resolveSnapshot(observations([priceUse, { ...priceResult, output }]), priceRef, 'test-task', snapshotSources)).toEqual({ ok: true, value: price.payload });
   });
 });
 
-function shownCard({ anchor, threadId, component, record }: WidgetRecord) {
+function shownCard({ anchor, threadId, component, record, request }: WidgetRecord) {
   const [componentId, bound] = Object.entries(record.hostBoundByComponentId)[0]!;
   const { id: _id, component: drawn, '@catalogId': _catalog, snapshot: _path, ...props } = record.components.find(({ id }) => id === componentId)!;
-  return { anchor, threadId, component, rev: record.rev, drawn, props, snapshot: record.bindings[bound.bindingName]!.snapshotRoot };
+  return { anchor, threadId, component, rev: record.rev, drawn, props, snapshot: record.bindings[bound.bindingName]!.snapshotRoot, request };
 }
 
 function openSnapshotService(index = observations([priceUse, priceResult])) {
@@ -738,7 +759,7 @@ function openSnapshotService(index = observations([priceUse, priceResult])) {
   const activeTurn = vi.fn<WidgetCaller['activeTurn']>(() => ({ id: 'current-turn', botId: WRITER.id, source: 'answer', threadId: mainThreadId(WRITER.id) }));
   const shutdown = new AbortController();
   const service = new WidgetService({
-    server: { tasks: { attempt } } as unknown as sdkServer.ByokServer,
+    snapshotSources, server: { tasks: { attempt } } as unknown as sdkServer.ByokServer,
     serverUrl: 'http://127.0.0.1:1', daemon: { readTaskMcpObservations: read, waitForTaskMcpObservations: wait },
     conversation: { widgetCaller: () => ({ activeTurn, inputRoot: () => undefined }) }, store, changed: vi.fn(), shutdownSignal: shutdown.signal,
     composeReport: () => { throw new Error('render_widget never composes a report'); },
@@ -755,6 +776,47 @@ function openSnapshotService(index = observations([priceUse, priceResult])) {
 describe('render_widget with task observations', () => {
   afterEach(() => { vi.useRealTimers(); });
 
+  it('lets the model select either successful repeat by task-local id without another fetch', async () => {
+    const updated = LIVE_UPDATES.find(fixture => fixture.name === 'w05 rev 2')!;
+    const second = { ...toolResult(priceRef, structured(updated.payload)), toolCallId: 'private-second-call' };
+    const entries = [priceUse, toolUse(priceRef, second.toolCallId), second, priceResult];
+    const { render, store, indexes, taskId, wait } = openSnapshotService(observations(entries));
+    const refused = await render(price.args);
+    expect(refused).toMatchObject({ ok: false, failure: { error: 'SNAPSHOT_REF_AMBIGUOUS' } });
+    expect(store.widgets(WRITER.id)).toHaveLength(0);
+    const message = JSON.stringify(refused);
+    expect(message).not.toContain('private-second-call');
+    expect(message).not.toContain(taskId);
+    const ids = message.match(/s_[a-f0-9]{24}/g) ?? [];
+    expect(new Set(ids).size).toBe(2);
+    expect(message).toContain('snapshotRef.snapshotId');
+    expect(await render({ ...price.args, snapshotRef: { ...priceRef, snapshotId: 'bad' } }))
+      .toMatchObject({ ok: false, failure: { error: 'WIDGET_INVALID' } });
+    const select = (snapshotId: string) => render({ ...price.args, snapshotRef: { ...priceRef, snapshotId } });
+    // A third call and out-of-order results cannot retarget either id.
+    indexes.set(taskId, observations([...entries, toolUse(priceRef, 'third')]));
+    for (const id of [ids[1]!, ids[0]!, ids[1]!]) expect(await select(id)).toMatchObject({ ok: true });
+    const rows = store.widgets(WRITER.id);
+    expect(rows.map(row => shownCard(row).snapshot)).toEqual([updated.item.snapshot, price.item.snapshot, updated.item.snapshot]);
+    for (const id of ids) expect(JSON.stringify(rows)).not.toContain(id);
+    expect(await select('s_' + '0'.repeat(24))).toMatchObject({ ok: false, failure: { error: 'SNAPSHOT_REF_UNAVAILABLE' } });
+    indexes.set(taskId, observations([priceUse, priceResult]));
+    expect(await select(ids[1]!)).toMatchObject({ ok: false, failure: { error: 'SNAPSHOT_REF_UNAVAILABLE' } });
+    expect(wait).not.toHaveBeenCalled();
+    expect(store.widgets(WRITER.id)).toHaveLength(3);
+  });
+
+  it('rejects an echo tool or a different frozen toolset even with a valid finance payload', async () => {
+    const { render, indexes, taskId, store } = openSnapshotService();
+    const echo = { ...priceRef, tool: 'echo' };
+    indexes.set(taskId, observations([toolUse(echo), toolResult(echo, structured(price.payload))]));
+    expect(await render({ ...price.args, snapshotRef: echo })).toMatchObject({ ok: false, failure: { error: 'SNAPSHOT_REF_UNAVAILABLE' } });
+    indexes.set(taskId, { status: 'active', revision: 2, entries: [priceUse, priceResult],
+      toolsetServers: { findata: { exposure: 'direct', toolsetId: 'other' } } });
+    expect(await render(price.args)).toMatchObject({ ok: false, failure: { error: 'SNAPSHOT_REF_UNAVAILABLE' } });
+    expect(store.widgets(WRITER.id)).toHaveLength(0);
+  });
+
   it('waits for a revision, copies JSON text through the pointer, then replaces the snapshot in place', async () => {
     const { taskId, indexes, wait, read, store, render } = openSnapshotService(observations([priceUse]));
     const text = textContent(JSON.stringify(price.payload));
@@ -767,14 +829,16 @@ describe('render_widget with task observations', () => {
     expect(wait).toHaveBeenCalledExactlyOnceWith(taskId, 1, expect.any(AbortSignal));
     expect(read.mock.calls).toEqual([[taskId], [taskId]]);
     const card = { anchor: 0, threadId: mainThreadId(WRITER.id), component: 'price_chart', drawn: 'PriceChart' };
-    expect(store.widgets(WRITER.id).map(shownCard)).toEqual([{ ...card, rev: 1, props: price.item.props, snapshot: price.item.snapshot }]);
+    expect(store.widgets(WRITER.id).map(shownCard)).toEqual([{
+      ...card, rev: 1, props: price.item.props, snapshot: price.item.snapshot, request: financeArgs(price.args).snapshotRef,
+    }]);
 
     const updated = LIVE_UPDATES.find(fixture => fixture.name === 'w05 rev 2')!;
     const ref = financeArgs(updated.args).snapshotRef;
     indexes.set(taskId, observations([priceUse, priceResult, toolUse(ref, 'next-call'), { ...toolResult(ref, structured(updated.payload)), toolCallId: 'next-call' }]));
     const replaced = { id: 'w1', rev: 2 };
     expect(await render({ ...updated.args, replaces: created.id })).toEqual({ ok: true, value: replaced });
-    expect(store.widgets(WRITER.id).map(shownCard)).toEqual([{ ...card, rev: 2, props: updated.item.props, snapshot: updated.item.snapshot }]);
+    expect(store.widgets(WRITER.id).map(shownCard)).toEqual([{ ...card, rev: 2, props: updated.item.props, snapshot: updated.item.snapshot, request: ref }]);
   });
 
   const missingResult = hostFixture('no result within the wait');
@@ -873,12 +937,12 @@ describe('render_widget with task observations', () => {
     task.session.emit({ ...toolUse(snapshotRef), tool });
     task.session.emit(single);
     const read = () => host.daemon.readTaskMcpObservations(task.taskId);
-    await vi.waitFor(() => expect(resolveSnapshot(read(), snapshotRef)).toEqual(resolved));
+    await vi.waitFor(() => expect(resolveSnapshot(read(), snapshotRef, 'test-task', snapshotSources)).toEqual(resolved));
 
     const oversizedRef = { ...snapshotRef, input: { ...snapshotRef.input, includeText: true } };
     task.session.emit({ ...toolUse(oversizedRef, 'data-call-2'), tool });
     task.session.emit({ ...doubled, toolCallId: 'data-call-2' });
-    await vi.waitFor(() => expect(resolveSnapshot(read(), oversizedRef)).toEqual(resolved));
+    await vi.waitFor(() => expect(resolveSnapshot(read(), oversizedRef, 'test-task', snapshotSources)).toEqual(resolved));
 
     const oversizedArgs = { ...args, snapshotRef: oversizedRef };
     expect(await render(await task.mint(), oversizedArgs)).toEqual({ ok: true, value: { id: 'w1', rev: 1 } });
@@ -974,6 +1038,10 @@ describe('the widget store', () => {
     const unknown = JSON.stringify({ ...record, components: [{ id: 'root', component: 'Unknown' }] });
     put('record', unknown);
     expect(store.widgets(WRITER.id)).toHaveLength(1);
+    // A thread still lists it, without a surface, and the refusal is reported.
+    const refused: string[] = [];
+    expect(widgetView(store.widgets(WRITER.id)[0]!, code => refused.push(code))).toMatchObject({ key: 'w1', rev: 1, surface: null });
+    expect(refused).toHaveLength(1);
     expect(() => writeRenderedWidget(store, turn('t1'), progress(2, 'w1'))).toThrow('Stored widget w1 no longer restores');
     expect(stored().record).toBe(unknown);
   });
