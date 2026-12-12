@@ -1,7 +1,8 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type {
-  CliAuthProgress, CliConnectionState, CliConnectorView, CliLoginMode, CliSaveParams,
+import {
+  CLI_CONNECTOR_MISSING, CLI_CONNECTOR_SAVE_PENDING,
+  type CliAuthProgress, type CliConnectionState, type CliConnectorView, type CliLoginMode, type CliSaveParams,
 } from '../../bridge/domains/cli-connectors.ts';
 import type { managedCli } from './cli.ts';
 import { SignInExpiredError, type Account, type CliStatus, type ConnectorCli, type SavedRemote } from './vendors.ts';
@@ -11,8 +12,22 @@ export interface StoredCliArtifact extends SavedRemote {
 }
 
 export interface ArtifactSaves {
-  get(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifact | undefined;
+  get(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifact | null | undefined;
+  reserve(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>): boolean;
   put(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>, remote: StoredCliArtifact): void;
+}
+
+export class CliSavePendingError extends Error {
+  constructor() { super(CLI_CONNECTOR_SAVE_PENDING); }
+}
+
+export class CliMissingError extends Error {
+  constructor() { super(CLI_CONNECTOR_MISSING); }
+}
+
+export interface AutomaticCliSave {
+  readonly account: string;
+  enabled(): boolean;
 }
 
 const STATUS_TIMEOUT = 15_000;
@@ -53,9 +68,11 @@ export class CliConnectorService {
     return next;
   }
 
-  async #status(signal: AbortSignal): Promise<CliStatus> {
+  async #status(signal: AbortSignal, required = false): Promise<CliStatus> {
     signal.throwIfAborted();
-    return await this.cli.present() ? this.vendor.status(this.cli.run, signal) : { state: 'none' };
+    if (await this.cli.present()) return this.vendor.status(this.cli.run, signal);
+    if (required) throw new CliMissingError();
+    return { state: 'none' };
   }
 
   #observe(status: CliStatus, notify = true): void {
@@ -146,7 +163,7 @@ export class CliConnectorService {
 
   async #account(signal: AbortSignal): Promise<Account> {
     if (this.#login) throw new Error('Finish connector sign-in before using this connection.');
-    const status = await this.#status(signal);
+    const status = await this.#status(signal, true);
     this.#observe(status);
     if (status.state !== 'connected') throw new Error('Connect this account in Settings › Connections.');
     return status.account;
@@ -162,35 +179,53 @@ export class CliConnectorService {
     });
   }
 
+  #receipt(account: string, input: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifact | undefined {
+    const receipt = this.artifacts.get(account, input);
+    if (receipt === null) throw new CliSavePendingError();
+    return receipt;
+  }
+
   saved(input: Pick<CliSaveParams, 'artifactId' | 'format'>): Promise<StoredCliArtifact | undefined> {
     return this.#queue(async () => {
       if (this.#login) return undefined;
       const status = await this.#status(this.#signal(STATUS_TIMEOUT));
       this.#observe(status);
-      return status.state === 'connected' ? this.artifacts.get(status.account.key, input) : undefined;
+      return status.state === 'connected' ? this.#receipt(status.account.key, input) : undefined;
     });
   }
 
-  save(input: CliSaveParams): Promise<StoredCliArtifact> {
+  save(input: CliSaveParams, automatic?: AutomaticCliSave): Promise<StoredCliArtifact> {
     return this.#queue(async () => {
       const signal = this.#signal(OPERATION_TIMEOUT);
       const account = await this.#account(signal);
-      const existing = this.artifacts.get(account.key, input);
+      if (automatic && account.key !== automatic.account) throw new Error('The connected account changed.');
+      const existing = this.#receipt(account.key, input);
+      if (automatic && existing && existing.rev >= input.rev) return existing;
       await mkdir(this.scratchRoot, { recursive: true, mode: 0o700 });
       const cwd = await mkdtemp(path.join(this.scratchRoot, 'artifact-'));
+      let reserved = false;
       try {
-        let remote: SavedRemote;
-        if (input.format === 'markdown') {
-          remote = await this.vendor.document(this.cli.run, account, input, existing, cwd, signal);
-        } else {
-          const name = `${input.title}.${input.format}`;
-          const file = `artifact.${input.format}`;
+        const file = `artifact.${input.format}`;
+        if (input.format !== 'markdown') {
           await writeFile(path.join(cwd, file), input.content, { encoding: input.format === 'pdf' ? 'base64' : 'utf8', mode: 0o600 });
-          remote = await this.vendor.upload(this.cli.run, account, file, name, existing, cwd, signal);
         }
+        signal.throwIfAborted();
+        if (automatic && !automatic.enabled()) throw new Error('The Bot connector is off.');
+        // Commit before launching the first write. A timeout, crash or lost local commit cannot prove
+        // a create failed. An earlier confirmed ID instead targets an overwrite on both providers.
+        if (!existing) {
+          reserved = this.artifacts.reserve(account.key, input);
+          if (!reserved) throw new CliSavePendingError();
+        }
+        const remote = input.format === 'markdown'
+          ? await this.vendor.document(this.cli.run, account, input, existing, cwd, signal)
+          : await this.vendor.upload(this.cli.run, account, file, `${input.title}.${input.format}`, existing, cwd, signal);
         const stored: StoredCliArtifact = { ...remote, rev: input.rev };
         this.artifacts.put(account.key, input, stored);
         return stored;
+      } catch (error) {
+        if (reserved) throw new CliSavePendingError();
+        throw error;
       } finally {
         await rm(cwd, { recursive: true, force: true });
       }

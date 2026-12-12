@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { CliConnectorId, CliSaveParams } from '../../bridge/domains/cli-connectors.ts';
+import { CLI_CONNECTOR_MISSING, CLI_CONNECTOR_SAVE_PENDING, type CliConnectorId, type CliSaveParams } from '../../bridge/domains/cli-connectors.ts';
 import type { HostBridgeEvent } from '../../bridge/protocol.ts';
 import { createCliConnectorDomain, createCliConnectors } from './domain.ts';
 import pins from './pins.json' with { type: 'json' };
@@ -105,15 +105,22 @@ async function fixture(id: CliConnectorId) {
   const events: HostBridgeEvent[] = [];
   const artifactKey = (connector: string, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>) =>
     JSON.stringify([connector, account, artifact.artifactId, artifact.format]);
-  const mapping = new Map<string, StoredCliArtifact>();
+  const mapping = new Map<string, StoredCliArtifact | null>();
   const cliConnectors = createCliConnectors(root, {
     cliArtifactSave: (connector, account, artifact) => mapping.get(artifactKey(connector, account, artifact)),
+    reserveCliArtifactSave: (connector, account, artifact) => {
+      const key = artifactKey(connector, account, artifact);
+      if (mapping.has(key)) return false;
+      mapping.set(key, null);
+      return true;
+    },
     putCliArtifactSave: (connector, account, artifact, remote) => { mapping.set(artifactKey(connector, account, artifact), remote); },
   }, event => events.push(event));
   const domain = await createCliConnectorDomain({ cliConnectors });
   cleanups.push(() => domain.close!());
   return {
-    root, events, domain,
+    root, events, domain, mapping,
+    removeFlag: (name: string) => rm(path.join(prefix, name)),
     mark: (name: string) => writeFile(path.join(prefix, name), ''),
     read: (name: string) => readFile(path.join(prefix, name), 'utf8'),
     calls: async () => (await readFile(path.join(prefix, 'calls'), 'utf8')).trim().split('\n').map(line => JSON.parse(line) as string[]),
@@ -208,6 +215,38 @@ describe.skipIf(process.platform === 'win32')('official CLI connectors', () => {
     expect(calls.filter(args => args[1] === '+upload').map(args => args.includes('file1'))).toEqual([false, true]);
   });
 
+  it.each(['feishu', 'dingtalk'] as const)('does not reserve or write when the %s CLI is absent', async id => {
+    const f = await fixture(id);
+    const h = f.domain.handlers;
+    await rm(path.join(f.root, 'host', 'tools', pins[id].binary, 'lib'), { recursive: true });
+    expect(await h[`${id}.view`](undefined)).toEqual({ state: 'none' });
+    await expect(h[`${id}.save`]({ artifactId: 'w1', format: 'html', title: 'Page', content: 'test', rev: 1 }))
+      .rejects.toMatchObject({ code: 'method_failed', message: CLI_CONNECTOR_MISSING });
+    expect(f.mapping.size).toBe(0);
+    await expect(f.calls()).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['feishu', 'dingtalk'] as const)('retries a %s staging error and updates only the confirmed target after a failed overwrite', async id => {
+    const f = await fixture(id);
+    await f.mark('configured');
+    await f.mark('signed-in');
+    const h = f.domain.handlers;
+    const artifact = { artifactId: 'w1', format: 'html' } as const;
+    const input = { ...artifact, title: 'Page', content: '<p>body</p>', rev: 1 };
+    const scratch = path.join(f.root, 'host', 'connector-staging');
+    await writeFile(scratch, 'blocked');
+    await expect(h[`${id}.save`](input)).rejects.toMatchObject({ code: 'method_failed', message: 'The connector could not complete this request.' });
+    expect(f.mapping.size).toBe(0);
+    await rm(scratch);
+    await h[`${id}.save`](input);
+    await f.mark('fail-upload');
+    await expect(h[`${id}.save`]({ ...input, rev: 2 })).rejects.toMatchObject({ code: 'method_failed', message: 'The connector could not complete this request.' });
+    expect(await h[`${id}.saved`](artifact)).toMatchObject({ rev: 1 });
+    await f.removeFlag('fail-upload');
+    expect(await h[`${id}.save`]({ ...input, rev: 2 })).toMatchObject({ rev: 2 });
+    expect((await f.calls()).filter(args => args[1] === '+upload').map(args => args.includes('file1'))).toEqual([false, true, true]);
+  });
+
   it('returns a safe bridge error and cleans staging when upload fails', async () => {
     const f = await fixture('feishu');
     await f.mark('configured');
@@ -216,9 +255,9 @@ describe.skipIf(process.platform === 'win32')('official CLI connectors', () => {
     const h = f.domain.handlers;
     const artifact = { artifactId: 'w1', format: 'html' };
     await expect(h['feishu.save']({ ...artifact, title: 'Page', content: '<p>body</p>', rev: 1 })).rejects.toMatchObject({
-      code: 'method_failed', message: 'The connector could not complete this request.',
+      code: 'method_failed', message: CLI_CONNECTOR_SAVE_PENDING,
     });
-    expect(await h['feishu.saved'](artifact)).toBeNull();
+    await expect(h['feishu.saved'](artifact)).rejects.toMatchObject({ code: 'method_failed', message: CLI_CONNECTOR_SAVE_PENDING });
     expect(await readdir(path.join(f.root, 'host', 'connector-staging'))).toEqual([]);
     expect(() => h['feishu.save']({ ...artifact, title: 'Page', path: '/test/private' })).toThrow('Invalid connector request.');
   });

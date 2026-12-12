@@ -5,7 +5,7 @@ import { BridgeError, type HostBridgeEvent } from '../../bridge/protocol.ts';
 import type { HostDomain, HostContext } from '../domains.ts';
 import type { HostStore } from '../store/store.ts';
 import { managedCli } from './cli.ts';
-import { CliConnectorService, type StoredCliArtifact } from './service.ts';
+import { CliConnectorService, CliMissingError, CliSavePendingError, type StoredCliArtifact } from './service.ts';
 import { dingtalkCli, feishuCli } from './vendors.ts';
 
 const login = z.strictObject({ mode: z.enum(['device-code', 'browser']).default('device-code') });
@@ -36,18 +36,20 @@ const artifactView = ({ url, rev }: StoredCliArtifact): CliSavedArtifact => ({ u
 export async function connectorCall<T>(operation: () => Promise<T>): Promise<T> {
   try {
     return await operation();
-  } catch {
+  } catch (error) {
+    if (error instanceof CliSavePendingError || error instanceof CliMissingError) throw new BridgeError('method_failed', error.message);
     throw new BridgeError('method_failed', 'The connector could not complete this request.');
   }
 }
 
 export function createCliConnectors(
-  root: string, store: Pick<HostStore, 'cliArtifactSave' | 'putCliArtifactSave'>, onEvent: ((event: HostBridgeEvent) => void) | undefined,
+  root: string, store: Pick<HostStore, 'cliArtifactSave' | 'reserveCliArtifactSave' | 'putCliArtifactSave'>, onEvent: ((event: HostBridgeEvent) => void) | undefined,
   shutdown?: AbortSignal, onConnected?: (id: CliConnectorId) => void,
 ) {
   const connector = (id: CliConnectorId, vendor: typeof feishuCli) => new CliConnectorService(
     managedCli(root, id), vendor, {
       get: (account, input) => store.cliArtifactSave(id, account, input),
+      reserve: (account, input) => store.reserveCliArtifactSave(id, account, input),
       put: (account, input, remote) => store.putCliArtifactSave(id, account, input, remote),
     },
     path.join(root, 'host', 'connector-staging'),

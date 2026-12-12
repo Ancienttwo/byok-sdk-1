@@ -1839,9 +1839,22 @@ export class HostStore {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(service, botId, file.key, file.kind, file.id, file.url, file.savedAt, file.rev);
   }
 
-  cliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifactSave | undefined {
-    return this.db.prepare(`SELECT remote_id AS id, url, rev FROM cli_artifact_saves WHERE connector = ? AND account = ? AND artifact_id = ? AND format = ?`)
+  /**
+   * Reserve only a first create. Both CLIs require non-empty remote IDs, so the empty ID denotes an
+   * unresolved attempt, never a receipt. Its revision is the attempted one. No restart, revision change
+   * or account reconnect can safely tell whether the original create succeeded.
+   */
+  reserveCliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>): boolean {
+    return this.db.prepare(`INSERT INTO cli_artifact_saves (connector, account, artifact_id, format, remote_id, url, rev)
+      VALUES (?, ?, ?, ?, '', NULL, ?) ON CONFLICT (connector, account, artifact_id, format) DO NOTHING`)
+      .run(connector, account, artifact.artifactId, artifact.format, artifact.rev).changes === 1;
+  }
+
+  /** undefined: never attempted. null: outcome unknown. Only a confirmed receipt carries an ID. */
+  cliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifactSave | null | undefined {
+    const row = this.db.prepare(`SELECT remote_id AS id, url, rev FROM cli_artifact_saves WHERE connector = ? AND account = ? AND artifact_id = ? AND format = ?`)
       .get(connector, account, artifact.artifactId, artifact.format) as unknown as StoredCliArtifactSave | undefined;
+    return row?.id === '' ? null : row;
   }
 
   putCliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>, remote: StoredCliArtifactSave): void {
@@ -1974,7 +1987,7 @@ export class HostStore {
       JOIN bots b ON b.id = r.bot_id AND b.archived = 0
       JOIN bot_connectors c ON c.bot_id = r.bot_id AND c.connector = ?
       LEFT JOIN cli_artifact_saves s ON s.connector = ? AND s.account = ? AND s.artifact_id = r.bot_id || '/r' || r.id AND s.format = 'markdown'
-      WHERE s.rev IS NULL OR s.rev < json_extract(r.record, '$.rev') ORDER BY r.id`).all(connector, connector, account) as unknown as PendingReport[];
+      WHERE s.rev IS NULL OR (s.remote_id <> '' AND s.rev < json_extract(r.record, '$.rev')) ORDER BY r.id`).all(connector, connector, account) as unknown as PendingReport[];
   }
 
   /** Every standing auto-confirm rule, oldest first (ADR-0084). */

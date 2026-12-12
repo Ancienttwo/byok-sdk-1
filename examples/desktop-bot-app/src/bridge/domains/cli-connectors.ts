@@ -1,6 +1,8 @@
 import type { BridgeDomain } from '../domain.ts';
 
 export const CLI_CONNECTORS = ['feishu', 'dingtalk'] as const;
+export const CLI_CONNECTOR_SAVE_PENDING = 'Save pending confirmation. Check the destination account before saving again.';
+export const CLI_CONNECTOR_MISSING = 'The connector CLI is missing. Ask the owner to install it in Settings › Connections.';
 export type CliConnectorId = (typeof CLI_CONNECTORS)[number];
 export type CliConnectionState = 'none' | 'signing_in' | 'connected' | 'needs_admin' | 'expired';
 export type CliLoginMode = 'device-code' | 'browser';
