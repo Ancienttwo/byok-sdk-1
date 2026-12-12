@@ -299,7 +299,7 @@ export async function runHostPass(ctx: HostFlushContext): Promise<void> {
     await refreshToolApprovals(ctx);
     const refused = ctx.reportIntentFailures();
     if (refused) failure ??= { error: refused };
-    // A resolve_thread cancel applied in this drain commits pending Turn cancels.
+    // An idle auto-close cancel applied in this drain commits pending Turn cancels.
     await ctx.deliverTurnCancels().catch(() => {});
     let materialized = await ctx.syncWithHistory();
     flushHostCards(ctx);

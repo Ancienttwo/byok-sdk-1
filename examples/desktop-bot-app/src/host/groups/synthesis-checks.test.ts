@@ -315,7 +315,7 @@ describe('BBS synthesis, verification, and cross-topic conflict checks (#3049)',
     expect(followHistory).toContain('Q3 revenue was $42M.');
   }, 90_000);
 
-  it('Item 5b: verifies pinned topics once per result with the right verifier and resolved-thread evidence', async () => {
+  it('Item 5b: verifies pinned topics once per result with the right verifier, after the child thread ends', async () => {
     const fx = await openFixture();
     for (const bot of [MAIN, WRITER, READER]) await fx.conversation.saveBot(bot);
     const topics = new TopicService({ store: fx.store, conversation: () => fx.conversation, changed: () => {} });
@@ -334,18 +334,10 @@ describe('BBS synthesis, verification, and cross-topic conflict checks (#3049)',
     await topics.recover();
     expect(fx.store.topicPosts(pinnedSolo).filter(post => post.kind === 'verify')).toEqual([]);
 
-    // Resolve the child thread with typed completion evidence (ADR-0082).
+    // The child thread ends its Turn and waits for review; a Bot never closes its thread (ADR-057 D7).
     const auditThreadId = (await topics.topic(pinnedSolo)).workers[0]!.threads[0]!.threadId;
     const auditTurnId = Object.values(fx.conversation.bot.snapshot().turns).find(t => t.threadId === auditThreadId)!.id;
-    await (await running(fx, auditTurnId)).finish({
-      resolve_thread: [{
-        threadId: auditThreadId,
-        evidence: [
-          { kind: 'file', ref: 'invoices/q3.csv', note: '3 invoices totaling $10,500' },
-          { kind: 'test', ref: 'audit-check: 3/3 matched' },
-        ],
-      }],
-    }, true, 'Invoice #1=$3000, #2=$4500, #3=$3000.');
+    await (await running(fx, auditTurnId)).finish({}, true, 'Invoice #1=$3000, #2=$4500, #3=$3000.');
     await ended(fx, auditTurnId, WRITER.id);
 
     await topics.recover();
@@ -358,8 +350,6 @@ describe('BBS synthesis, verification, and cross-topic conflict checks (#3049)',
     const verifyForward = forwardsOf(fx, MAIN.id).at(-1)!;
     expect(verifyForward.authority).toBe('bot');
     expect(verifyForward.request).toContain('Total is $10,500 across 3 invoices.');
-    expect(verifyForward.request).toContain('[file] invoices/q3.csv — 3 invoices totaling $10,500');
-    expect(verifyForward.request).toContain('[test] audit-check: 3/3 matched');
     expect(verifyForward.request).not.toContain('Invoice #1=$3000');
 
     // Verifier replies -> shows in topic like any reply and does NOT trigger synthesis or a second verification.
@@ -686,11 +676,19 @@ describe('BBS synthesis, verification, and cross-topic conflict checks (#3049)',
       if (!turn) throw new Error('Waiting for action_result Turn');
       return turn.id;
     }, { timeout: 10_000 });
-    // Resolving the child thread closes it with no mailbox report on `answerRoot` so both roots can be retained.
-    await (await running(fx, cardResultTurnId)).finish({
-      resolve_thread: [{ threadId: childThreadId, evidence: [{ kind: 'test', ref: 'canary-smoke: pass' }] }],
-    }, true, 'Watcher created and canary verified.');
+    // Only the owner closes a thread (ADR-057 D7). Closing it while the `action_result` Turn runs leaves no mailbox report on
+    // `answerRoot`, so both roots can be retained.
+    const cardResultSession = await running(fx, cardResultTurnId);
+    await fx.conversation.closeThread(childThreadId);
+    await cardResultSession.finish({}, true, 'Watcher created and canary verified.');
     await ended(fx, cardResultTurnId, READER.id);
+    // A closed thread keeps its last ended Turn for a reopen's digest (ADR-057 D7), so a later Turn on its own root moves
+    // `answerRoot` out before the thread closes again.
+    await fx.conversation.reopenThread(childThreadId);
+    const later = await fx.conversation.send('dec-ret-later', READER.id, childThreadId, 'Anything left?');
+    await (await running(fx, later)).finish({}, true, 'Nothing left.');
+    await ended(fx, later, READER.id);
+    await fx.conversation.closeThread(childThreadId);
 
     // 3. Finish any flushed `thread_report` Turn of `mainTurnId`, bump `main` past the compact window, and retain both roots.
     const reportTurn = Object.values(fx.conversation.bot.snapshot().turns)

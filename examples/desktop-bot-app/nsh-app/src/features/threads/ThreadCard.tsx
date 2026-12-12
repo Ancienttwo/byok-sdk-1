@@ -3,7 +3,6 @@ import type { ThreadStatus, ThreadSummary } from "../../../../src/host/threads/p
 import { openThread } from "../../store.ts";
 import { statusText, threadLabel, threadName } from "./copy.ts";
 import { ProgressCount, StatusGlyph } from "./StatusGlyph.tsx";
-import { EvidenceMark } from "./Evidence.tsx";
 import { cn, focusRing, motion } from "../../ui/index.ts";
 
 /** The statuses a reference names in words after its glyph; working shows its todo progress instead, waiting and idle nothing. */
@@ -54,9 +53,6 @@ function ThreadRef(props: { thread: ThreadSummary; testID: string; last: boolean
           <Text class={cn("shrink-0 text-xs", status() === "needs_you" ? "text-status-attention" : "text-status-review")}>{statusText(status())}</Text>
         </If>
         <ProgressCount progress={props.thread.progress} testID={`${props.testID}-progress`} />
-        <If when={props.thread.evidence?.length}>
-          {(count) => <EvidenceMark count={count()} testID={`${props.testID}-evidence`} />}
-        </If>
       </View>
     </View>
   );
