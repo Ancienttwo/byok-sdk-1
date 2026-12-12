@@ -12,6 +12,8 @@ appliesTo:
 
 **顶层决定：一个核心、两种 Host、统一扩展生态。** Personal Host 由用户管理，SaaS Host 由厂商按租户管理。两者共享工作核心与扩展契约，各自管理状态和授权。两者的协作边界见 [D5](#d5-personal-host-与-saas-host)。
 
+[实施跟踪 #3161](https://github.com/aimpact-inc/byok-sdk/issues/3161) · [季度验证与退出条件](../sdk-refactor-13-weeks.zh-CN.md) · [当前桌面接入方式](../spec.md#host-extension-seams-without-a-plugin-api-1846)
+
 2026-12-12，Owner 确认产品方向。承接 [#1836](https://github.com/aimpact-inc/byok-sdk/issues/1836) 与 [#1846](https://github.com/aimpact-inc/byok-sdk/issues/1846) 的组合问题，结合 [#3083](https://github.com/aimpact-inc/byok-sdk/issues/3083) 的白标入口和 [#3062](https://github.com/aimpact-inc/byok-sdk/issues/3062) 的连接器实践。当前接口见[产品规格](../spec.md#host-extension-seams-without-a-plugin-api-1846)，分期和验收见[架构锐化方案](../product-direction.zh-CN.md#s7-社区扩展)。
 
 ## 为什么重新裁定
@@ -25,6 +27,8 @@ appliesTo:
 在一个有可用运行时、必要存储和授权的 Host 上，去掉行业扩展后，仍能接收任务、确认权限、执行、观察进度、取消、恢复并交付结果。执行者和存储实现可以替换，任务归属、最终状态和恢复语义必须保持一致。沿用 [ADR-0046](ADR-0046-bot-shape-agent-unit.md) 的 Agent 身份和单 writer 约束。需要 Bot 的产品可以组合协作包，基础任务无需先建 Bot 或绑定某个 SaaS 账号。
 
 这里的核心是一组行为保证，横跨现有包。产品通过 Host 选择领域工具、账号、品牌和交付渠道。只有依赖某项扩展的工作才要求它可用。缺少必要能力时明确说明缺什么、谁能处理，不静默换账号、换工具或省略步骤。
+
+共享到哪一层由消费者验证。桌面端的 [Conversation 与本机 SQLite 事务](../../examples/desktop-bot-app/FORKING.md#3-your-saas-as-the-roster-and-history-authority)和[托管示例的 Postgres 事务](../../examples/hosted-bot-collaboration/README.md#commit-store)各自维护提交顺序与恢复。先共用现有包和行为测试。提取实现时，两个消费者都要能删除对应副本，且各自在失败与重启后仍能读回正确结果。
 
 ## D2 扩展声明能力，Host 组合与授权
 
@@ -61,7 +65,7 @@ appliesTo:
 | 工作状态 | 管理个人工作、记忆与交付记录。用户自己的电脑或自管 VPS 都可承担这一角色 | 管理服务受理的工作与租户记录。使用用户设备执行时，仍受该设备的能力和授权约束 |
 | 扩展选择 | 用户在设备支持和授权范围内组合能力，决定哪些 Bot 可以使用 | 厂商提供可用扩展，租户按策略选择。厂商配置不能替用户授予个人设备权限 |
 
-**共享实现，各自持有状态。** 两种形态复用 D1 的任务语义和 D2–D4 的扩展契约。账号、存储、唤醒方式、可用扩展及产品策略在 Host 组合时选择。避免分叉成两套 SDK。共享扩展定义不共享用户凭据、租户数据、账本或批准记录。一个扩展可以只支持某种环境，例如依赖本机桌面的操作。缺少能力时按 D1 返回明确原因。
+**共用工作语义，各自持有状态。** 两种形态复用 D1 的任务语义和 D2–D4 的扩展契约。账号、存储、唤醒方式、可用扩展及产品策略在 Host 组合时选择。避免分叉成两套 SDK。共享扩展定义不共享用户凭据、租户数据、账本或批准记录。一个扩展可以只支持某种环境，例如依赖本机桌面的操作。缺少能力时按 D1 返回明确原因。
 
 **区分管理权与执行拓扑。** [Topology L](../host-execution-core.md#1-ownership-and-topology) 将内嵌服务和 daemon 放在设备上。[Topology H](../hosted-host-contract.md) 由托管服务协调设备上的 daemon，该路径无需设备再运行一个 Host。两者描述现有执行路径。SaaS Host 向配对设备派发任务，不代表该设备运行 Personal Host。个人把 Host 部署在自管 VPS 也不会自动成为 SaaS 厂商。自管部署的安装和全天运行仍按 [#3078](https://github.com/aimpact-inc/byok-sdk/issues/3078) 分期验证。
 
@@ -71,3 +75,15 @@ appliesTo:
 - **厂商受理任务。** SaaS Host 维护租户内的工作请求，按现有托管契约向设备派发。若桌面和网页都展示同一审批，处理一次后其他入口回读结果，不额外创建个人任务。手机仍是 [ADR-0079](ADR-0079-mobile-remote-control.md) 规定的受限客户端。
 
 一个 Personal Host 连接多个 SaaS 属于长期目标。每条连接独立授权、撤销与核对结果。连接中断、明确撤权、取消任务和迁移工作归属是不同操作。本决定不引入跨 Host 自动迁移、共享数据库、新的远程接口或云端代执行承诺。
+
+## D6 声明、授权和执行分开
+
+扩展作者说明业务动作需要什么。Host 组合时检查依赖与冲突，调用时根据实际入口、租户、账号、任务和设备重新核对权限。检查工具可以读取脱敏声明和缺失原因，无需启动工具或取得凭据。用户导入的配置不能向协调器注册可执行代码。
+
+| 必须分清的问题 | 实例与约束 |
+| --- | --- |
+| 谁执行，如何调用 | SaaS Host 可以调度设备任务。设备使用本地 CLI、stdio MCP 或获准的 HTTP 服务。仅凭 MCP 或 HTTP 无法判断执行地点。 |
+| 需要哪些资源，谁持有凭据 | 飞书文档写入需要已登录的厂商 CLI。Drive 报告 PDF 还需要渲染器。未具备这些条件时说明缺少哪一步，保留已有成果，不改用另一端的身份。 |
+| 会产生什么效果，如何恢复 | 只读行情保留同任务证据。写入按账号和目标核对回执，结果未知时禁止盲目再写。仅能创建草稿的操作不能扩展为发送。 |
+
+产品可通过已有受信任的 Host 接口组合厂商适配器。给模型的工具沿用受控服务入口，任务只引用逻辑 ID。连接型用户工具仍按 [ADR-0081](ADR-0081-connected-user-toolsets.md) 使用任务级网关。开发者可以在另一种环境提供满足同一业务契约的实现，须独立验证其授权、取消和恢复。这里不固定字段名、位置枚举、新传输协议或插件加载器。

@@ -4158,6 +4158,22 @@ no general plugin loader, composition function or plugin lifecycle hook.
 The skill seam per runtime is in the
 [adapter capability document](adapter-capabilities.md#host-provided-skills-by-runtime-1846).
 
+**Desktop composition today.** The example starts with a product-owned
+[`extensions/host.ts`](../examples/desktop-bot-app/extensions/host.ts). Its
+[launcher](../examples/desktop-bot-app/src/host/launch.ts) checks built-in
+commands before custom argv roles. A product can provide static composition
+fields or a `createExtensions` factory. The launcher still registers market
+data before the product toolsets. Deselecting it for one Bot leaves the
+service in the build. [#3161](https://github.com/aimpact-inc/byok-sdk/issues/3161)
+tracks independent product builds with and without this service.
+
+**Host and device responsibilities.** Toolset IDs in a task identify
+requirements. They do not install a CLI, provide credentials or supply a
+renderer. A hosted service can request a configured device capability.
+The desktop example's embedded bindings stay local. See
+[ADR-0088 D6](adr/ADR-0088-sdk-capability-extensions.md#d6-声明授权和执行分开)
+for how extensions describe these dependencies.
+
 **Current device configuration.** The Host assembles the initial configuration
 before the daemon starts. Runtime adapters stay fixed. User toolsets and
 Skills have their own reload operations.
