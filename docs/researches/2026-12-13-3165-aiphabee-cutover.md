@@ -81,3 +81,20 @@ the matching pre-upgrade data snapshot. For schema 15, retain that snapshot befo
 **Start fresh** to schema 18, re-pair and reconfirm permissions. Never open the new store with
 the old executable. Signed installers, native keychain custody, macOS and Windows packaging,
 the NSH UI suite and performance comparisons remain outside this run.
+
+## Separate data rollback drill
+
+A second fixture used the actual AiphaBee `3161c9b5` HostStore and HostLedger modules with
+synthetic Bot, room and input records, a v2 permissions file and in-memory credentials.
+The 0.53 precheck refused the schema 15 store unchanged. After a snapshot and one explicit
+**Start fresh**, the new Host opened an empty schema 18. For each of `store.sqlite`, `k8.sqlite`
+and `permissions.json`, the SHA-256 digest in both the moved-aside data and the retained snapshot
+matched the original. Opening a restored copy in the 0.52 Host returned the original Bot and room
+roster. This checks local file recovery. It does not transfer prior conversations or authorizations
+into 0.53 or test a live account, OS keychain or the packaged recovery UI.
+
+Re-run the [Host tests](../../examples/desktop-bot-app/src/host/host.test.ts) and
+[conversion tests](../../examples/desktop-bot-app/src/host/store/migrate-18.test.ts) before
+selecting a release. Only schema 17 has an automatic converter. A populated Notion or CLI receipt
+table missing the saved revision blocks conversion. Review the
+[upgrade instructions](../releases/next/2975.md) for reports that cannot be admitted in schema 18.
