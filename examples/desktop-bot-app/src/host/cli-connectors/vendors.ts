@@ -20,8 +20,11 @@ export interface ConnectorCli {
   status(run: RunCli, signal: AbortSignal): Promise<CliStatus>;
   login(run: RunCli, status: CliStatus, mode: CliLoginMode, signal: AbortSignal, emit: (event: CliAuthProgress) => void): Promise<'done' | 'needs_admin'>;
   logout(run: RunCli, signal: AbortSignal): Promise<void>;
-  document(run: RunCli, account: Account, input: CliSaveParams, existing: SavedRemote | undefined, cwd: string, signal: AbortSignal): Promise<SavedRemote>;
-  upload(run: RunCli, account: Account, file: string, name: string, existing: SavedRemote | undefined, cwd: string, signal: AbortSignal): Promise<SavedRemote>;
+  document(run: RunCli, account: Account, input: CliSaveParams, existing: SavedRemote | undefined, cwd: string, signal: AbortSignal, attempt?: string): Promise<SavedRemote>;
+  upload(run: RunCli, account: Account, file: string, name: string, existing: SavedRemote | undefined, cwd: string, signal: AbortSignal, attempt?: string): Promise<SavedRemote>;
+  /** Read only. Return a receipt only on an exact account and creation attempt match. Never match by title. */
+  reconcile?(run: RunCli, account: Account, target: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'> & { attempt: string },
+    signal: AbortSignal): Promise<SavedRemote | undefined>;
   send(run: RunCli, account: Account, text: string, signal: AbortSignal): Promise<void>;
 }
 
@@ -55,7 +58,7 @@ function https(value: unknown): URL | undefined {
   return parsed?.protocol === 'https:' && !parsed.username && !parsed.password ? parsed : undefined;
 }
 
-function saved(id: unknown, url: unknown): SavedRemote {
+export function saved(id: unknown, url: unknown): SavedRemote {
   return { id: required(id), url: https(url) ? required(url) : null };
 }
 

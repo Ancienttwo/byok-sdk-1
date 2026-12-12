@@ -953,7 +953,7 @@ it.each([
     const file = path.join(root, 'store.sqlite');
     await write(file);
     const before = await readFile(file);
-    expect(() => HostStore.open(file)).toThrow(/reads schema 18 and migrates schema 17\. Start fresh/);
+    expect(() => HostStore.open(file)).toThrow(/reads schema 19 and migrates schemas 17 and 18\. Start fresh/);
     expect(await readFile(file)).toEqual(before);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -969,15 +969,15 @@ it('refuses a newer committed WAL schema without checkpointing it', async () => 
     execFileSync(process.execPath, ['-e', `
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(process.argv[1]);
-      db.exec("PRAGMA wal_autocheckpoint = 0; BEGIN IMMEDIATE; UPDATE meta SET value = 19 WHERE key = 'schema'; COMMIT;");
+      db.exec("PRAGMA wal_autocheckpoint = 0; BEGIN IMMEDIATE; UPDATE meta SET value = 20 WHERE key = 'schema'; COMMIT;");
       process.exit(0);
     `, file]);
     const version = (db: DatabaseSync) => db.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value;
-    expect(readSqliteFileUnchanged(file, version)).toBe(18);
+    expect(readSqliteFileUnchanged(file, version)).toBe(19);
     const wal = `${file}-wal`;
     const mainBefore = await readFile(file);
     const walBefore = await readFile(wal);
-    expect(() => HostStore.open(file)).toThrow(/schema 19/);
+    expect(() => HostStore.open(file)).toThrow(/schema 20/);
     expect(await readFile(file)).toEqual(mainBefore);
     expect(await readFile(wal)).toEqual(walBefore);
   } finally {
@@ -995,7 +995,7 @@ it.each([
   ['a future Host store', (file: string) => {
     HostStore.open(file).close();
     const next = new DatabaseSync(file);
-    next.exec(`PRAGMA journal_mode = DELETE; UPDATE meta SET value = 19 WHERE key = 'schema';`);
+    next.exec(`PRAGMA journal_mode = DELETE; UPDATE meta SET value = 20 WHERE key = 'schema';`);
     next.close();
   }],
   // `_` is a LIKE wildcard: NOT LIKE 'sqlite_%' would count this file as new (#2318).
@@ -2280,10 +2280,12 @@ describe('group topic memory follow-ups (#3049)', () => {
     try {
       legacy.exec(`
         UPDATE meta SET value = 17 WHERE key = 'schema';
-        ALTER TABLE widgets RENAME COLUMN record TO item;
-        ALTER TABLE reports RENAME COLUMN record TO payload;
-        ALTER TABLE reports ADD COLUMN rev INTEGER;
-        ALTER TABLE reports ADD COLUMN items TEXT;
+        DROP TABLE connector_deliveries;
+        DROP TABLE connector_connections;
+        DROP TABLE widgets;
+        DROP TABLE reports;
+        CREATE TABLE widgets (id INTEGER PRIMARY KEY, bot_id TEXT, thread_id TEXT, turn_id TEXT, anchor INTEGER, item TEXT);
+        CREATE TABLE reports (id INTEGER PRIMARY KEY, bot_id TEXT, thread_id TEXT, turn_id TEXT, anchor INTEGER, rev INTEGER, payload TEXT, subjects TEXT, items TEXT);
         DELETE FROM topic_forwards WHERE kind = 'answer';
         DROP TABLE topic_decisions;
         DROP TABLE topic_files;

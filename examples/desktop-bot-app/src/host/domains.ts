@@ -205,8 +205,8 @@ export async function composeDomains(
   try {
     store = HostStore.open(storeFile);
   } catch (error) {
-    // The precheck dry-runs a migration's rows only; the copy, checkpoint and swap can still refuse here. The store is
-    // then still schema 17, so the Host stops with the refusal rather than crashing the composition.
+    // The snapshot precheck cannot guarantee that the live checkpoint or swap will succeed.
+    // Preserve the original store and surface the refusal to the owner.
     if (error instanceof StoreFormatError) throw new HostStoreRefusedError(hostStoreRefusal(path.resolve(storeFile), error));
     throw error;
   }

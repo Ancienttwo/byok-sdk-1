@@ -19,8 +19,7 @@ import { WIDGET_LIMITS } from '../../widgets/limits.ts';
 import { isPlainObject, type SnapshotRef, type WidgetItemId } from '../../widgets/spec.ts';
 import type { RenderWidgetResult, ReportToolOutcome, ToolFailure, WidgetOutcome } from '../../widgets/types.ts';
 import type { WidgetActionTable } from '../../widgets/translate.ts';
-import { CLI_ARTIFACT_FORMATS, CLI_CONNECTORS, type CliConnectorId, type CliSaveParams } from '../../bridge/domains/cli-connectors.ts';
-import type { SavedRemote } from '../cli-connectors/vendors.ts';
+import type { CliConnectorId } from '../../bridge/domains/cli-connectors.ts';
 import type {
   AdmittedReport, AdmittedWidget, BotConnector, BotProfile, BotResource, BotRow, EffectShot, EffectShotOwner, HiddenRootKind, InputEntry,
   PageCaller, PageRecord, ReportItemId, ReportRecord, GroupProfile, GroupRow, Roster, TopicDecision, TopicDecisionBy, TopicDecisionKind,
@@ -28,7 +27,8 @@ import type {
   TopicPostRecord, TopicRow, TopicBotRow, StandingRule, TranscriptEntry, TurnProjection, TurnRecord, WidgetActionSubmission,
   ReportWriteResult, WidgetCaller, WidgetRecord, WidgetSource,
 } from './types.ts';
-import { convertStoreRows, migrateHostStore, MIGRATABLE_SCHEMA, TOPIC_DECISIONS_PENDING, StoreMigrationRefused, type ConvertedRows } from './migrate-18.ts';
+import { buildMigratedStore, canMigrateStore, migrateHostStore, TOPIC_DECISIONS_PENDING, type MigratableSchema } from './migrate-18.ts';
+import { DELIVERY_SCHEMA, DeliveryOutbox } from './deliveries.ts';
 
 import { INBOUND_MCP_CALL_METHODS, INBOUND_MCP_CALL_OUTCOMES, INBOUND_MCP_TRANSPORTS,
   type InboundMcpCallLogEntry, type InboundMcpKeyView, type McpCallLogParams } from '../connect/types.ts';
@@ -51,10 +51,6 @@ export interface PendingReport {
   readonly rev: number;
 }
 
-export interface StoredCliArtifactSave extends SavedRemote {
-  readonly rev: number;
-}
-
 export interface WechatAccount {
   readonly contextToken: string | null;
   readonly cursor: string | null;
@@ -64,8 +60,8 @@ export interface WechatAccount {
 
 const sqlEnum = (values: readonly string[]) => values.map(value => `'${value}'`).join(', ');
 
-// Schema 17 converts once. Earlier stores use explicit Start fresh (ADR-0057 D11).
-const SCHEMA_VERSION = 18;
+// Schema 17 and 18 convert once. Earlier stores use explicit Start fresh (ADR-0057 D11).
+const SCHEMA_VERSION = 19;
 const CONFLICT_TOPIC_PREFIX = 'conflict_check_topic:';
 /**
  * `entries.thread_id`: an input or a clear names its thread, a reply has its Turn's. `entries.refused`: K8's refusal code
@@ -159,7 +155,7 @@ CREATE TABLE bot_resources (id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES
   access TEXT NOT NULL CHECK (access IN ('read', 'write')), added INTEGER NOT NULL,
   UNIQUE (bot_id, path), CHECK (kind = 'folder' OR access = 'read')) STRICT;
 CREATE INDEX bot_resources_bot ON bot_resources (bot_id, added);
-CREATE TABLE bot_connectors (bot_id TEXT NOT NULL REFERENCES bots (id), connector TEXT NOT NULL CHECK (connector IN (${sqlEnum(BOT_CONNECTORS)})),
+CREATE TABLE bot_connectors (bot_id TEXT NOT NULL REFERENCES bots (id), connector TEXT NOT NULL CHECK (length(trim(connector)) > 0),
   PRIMARY KEY (bot_id, connector)) STRICT;
 CREATE TABLE oauth_accounts (
   provider TEXT PRIMARY KEY CHECK (provider IN ('google', 'microsoft')),
@@ -175,10 +171,7 @@ CREATE TABLE artifact_saves (
     OR (service = 'onedrive' AND kind IN (${sqlEnum(ONEDRIVE_SAVE_KINDS)}))),
   PRIMARY KEY (service, bot_id, artifact_key, kind)
 ) STRICT;
-CREATE TABLE cli_artifact_saves (connector TEXT NOT NULL CHECK (connector IN (${sqlEnum(CLI_CONNECTORS)})),
-  account TEXT NOT NULL, artifact_id TEXT NOT NULL, format TEXT NOT NULL CHECK (format IN (${sqlEnum(CLI_ARTIFACT_FORMATS)})),
-  remote_id TEXT NOT NULL, url TEXT, rev INTEGER NOT NULL CHECK (rev >= 1),
-  PRIMARY KEY (connector, account, artifact_id, format)) STRICT;
+${DELIVERY_SCHEMA}
 CREATE TABLE notion_account (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), locale TEXT NOT NULL CHECK (locale IN ('en', 'zh'))) STRICT;
 CREATE TABLE notion_root (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), page_id TEXT NOT NULL) STRICT;
 CREATE TABLE notion_bot_pages (bot_id TEXT PRIMARY KEY REFERENCES bots (id), page_id TEXT NOT NULL) STRICT;
@@ -269,22 +262,22 @@ export class StoreFormatError extends Error {
 }
 
 function requiresFreshStore(version: unknown): boolean {
-  return typeof version === 'number' && Number.isInteger(version) && version >= 0 && version < MIGRATABLE_SCHEMA;
+  return typeof version === 'number' && Number.isInteger(version) && version >= 0 && version < 17;
 }
 
-/** Only an empty file, the current format or the one format that migrates to it can be opened. */
-function assertSupportedStore(db: DatabaseSync, file: string): 'empty' | typeof SCHEMA_VERSION | typeof MIGRATABLE_SCHEMA {
+/** Only an empty file, the current format or a format that migrates to it can be opened. */
+function assertSupportedStore(db: DatabaseSync, file: string): 'empty' | typeof SCHEMA_VERSION | MigratableSchema {
   const objects = db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE ${SQLITE_USER_OBJECT}`).get() as { n: number };
   if (objects.n === 0) return 'empty';
   const meta = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'meta'`).get();
   if (meta === undefined) throw new StoreFormatError(`Host store ${file} holds tables but no schema version`, { code: 'host_store_schema_invalid' });
   const version = (db.prepare(`SELECT value FROM meta WHERE key = 'schema'`).get() as { value: unknown } | undefined)?.value;
-  if (version === SCHEMA_VERSION || version === MIGRATABLE_SCHEMA) return version;
+  if (version === SCHEMA_VERSION || canMigrateStore(version)) return version;
   const action = requiresFreshStore(version)
     ? 'Start fresh creates a new store and K8 ledger. Take a snapshot with the previous app first. Your existing data stays in the previous folders after they move aside.'
     : 'Keep the original store and use a matching version of the app.';
   throw new StoreFormatError(
-    `Host store ${file} has schema ${String(version)}; this Host reads schema ${SCHEMA_VERSION} and migrates schema ${MIGRATABLE_SCHEMA}. ${action}`,
+    `Host store ${file} has schema ${String(version)}; this Host reads schema ${SCHEMA_VERSION} and migrates schemas 17 and 18. ${action}`,
     { code: 'host_store_schema_unsupported', ...(typeof version === 'number' && Number.isInteger(version) ? { foundVersion: version } : {}) },
   );
 }
@@ -307,14 +300,9 @@ function statOrUndefined(file: string): Stats | undefined {
   }
 }
 
-/** The converted rows of a schema-17 store and the reports it drops, or a `StoreFormatError` naming a row that is not a schema-17 row. */
-function migrationRows(db: DatabaseSync, file: string): ConvertedRows {
-  try {
-    return convertStoreRows(db);
-  } catch (error) {
-    if (!(error instanceof StoreMigrationRefused)) throw error;
-    throw new StoreFormatError(`Host store ${file} cannot move to schema ${SCHEMA_VERSION}: ${error.message}`, { code: 'host_store_migration_refused' });
-  }
+function migrationFailure(file: string, error: unknown): StoreFormatError {
+  const reason = error instanceof Error ? error.message : String(error);
+  return new StoreFormatError(`Host store ${file} cannot move to schema ${SCHEMA_VERSION}: ${reason}`, { code: 'host_store_migration_refused' });
 }
 
 /** The precheck verdict for a store this build refuses, from the error that refused it. */
@@ -341,10 +329,13 @@ export function inspectHostStore(storePath: string): HostStoreCompatibility {
   if (stat === undefined) return { store: 'host-store', path: file, verdict: 'absent', reason: 'No store file at this path' };
   if (!stat.isFile()) return { store: 'host-store', path: file, verdict: 'rejected', reason: 'The store path is not a regular file' };
   try {
-    return readSqliteSnapshot(file, db => {
+    return readSqliteSnapshot(file, (db, copyPath) => {
       try {
-        // The same conversion as open(): a placeholder or a dropped report is accepted, and what open() would refuse is refused.
-        if (assertSupportedStore(db, file) === MIGRATABLE_SCHEMA) migrationRows(db, file);
+        const version = assertSupportedStore(db, file);
+        if (canMigrateStore(version)) {
+          try { buildMigratedStore(db, copyPath, SCHEMA, version); }
+          catch (error) { return hostStoreRefusal(file, migrationFailure(file, error)); }
+        }
         return { store: 'host-store', path: file, verdict: 'accepted' as const, reason: 'This build opens the store' };
       } catch (error) {
         return hostStoreRefusal(file, error);
@@ -579,10 +570,12 @@ export const reportNotFound = () => refuseCall('REPORT_NOT_FOUND', 'report-not-f
  * widgets and reports, and the per-thread clear epochs. It is the team and history authority of K8 in `team: 'external'` mode. Every write is one transaction.
  */
 export class HostStore {
+  readonly deliveries: DeliveryOutbox;
   private readonly db: DatabaseSync;
   private readonly now: () => number;
   private constructor(db: DatabaseSync, now: () => number) {
     this.db = db;
+    this.deliveries = new DeliveryOutbox(db);
     this.now = now;
   }
 
@@ -598,16 +591,9 @@ export class HostStore {
       } finally {
         reader.close();
       }
-      if (version === MIGRATABLE_SCHEMA) {
-        try {
-          migrateHostStore(dbPath, SCHEMA, db => migrationRows(db, file));
-        } catch (error) {
-          // Past the rows the precheck converts: the table set, foreign keys, the SQL copy, the checkpoint and the file
-          // swap. Each leaves a schema-17 store, so each is a refusal of the store, never a crash of the open.
-          if (error instanceof StoreFormatError) throw error;
-          const reason = error instanceof Error ? error.message : String(error);
-          throw new StoreFormatError(`Host store ${file} cannot move to schema ${SCHEMA_VERSION}: ${reason}`, { code: 'host_store_migration_refused' });
-        }
+      if (canMigrateStore(version)) {
+        try { migrateHostStore(dbPath, SCHEMA, version); }
+        catch (error) { throw migrationFailure(file, error); }
       }
     }
     const db = new DatabaseSync(dbPath);
@@ -615,7 +601,7 @@ export class HostStore {
     try {
       // Recheck in case the existing file changed between the two opens.
       const version = assertSupportedStore(db, file);
-      if (version === MIGRATABLE_SCHEMA) throw new StoreFormatError(`Host store ${file} changed while it moved to schema ${SCHEMA_VERSION}`, { code: 'host_store_schema_invalid' });
+      if (canMigrateStore(version)) throw new StoreFormatError(`Host store ${file} changed while it moved to schema ${SCHEMA_VERSION}`, { code: 'host_store_schema_invalid' });
       db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
       if (version === 'empty') {
         store.transaction(() => db.exec(SCHEMA));
@@ -1745,6 +1731,7 @@ export class HostStore {
 
   /** The unarchived Bots that may use `connector`, oldest switch first. */
   connectorBots(connector: BotConnector): string[] {
+    if (!BOT_CONNECTORS.includes(connector)) throw new StoreConflictError('Unsupported Bot connector');
     const rows = this.db.prepare(`SELECT c.bot_id FROM bot_connectors c JOIN bots b ON b.id = c.bot_id WHERE c.connector = ? AND b.archived = 0
       ORDER BY c.rowid`).all(connector) as unknown as { bot_id: string }[];
     return rows.map(row => row.bot_id);
@@ -1752,6 +1739,7 @@ export class HostStore {
 
   /** Turns one connector on or off for an unarchived Bot; setting the state it has changes nothing. */
   setBotConnector(botId: string, connector: BotConnector, enabled: boolean): BotConnector[] {
+    if (!BOT_CONNECTORS.includes(connector)) throw new StoreConflictError('Unsupported Bot connector');
     return this.transaction(() => {
       this.requireBot(botId);
       if (enabled) this.db.prepare(`INSERT OR IGNORE INTO bot_connectors (bot_id, connector) VALUES (?, ?)`).run(botId, connector);
@@ -1837,45 +1825,6 @@ export class HostStore {
   recordArtifactSave<S extends keyof ArtifactReceipts>(service: S, botId: string, file: ArtifactReceipts[S] & { readonly id: string }): void {
     this.db.prepare(`INSERT OR REPLACE INTO artifact_saves (service, bot_id, artifact_key, kind, item_id, url, saved_at, rev)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(service, botId, file.key, file.kind, file.id, file.url, file.savedAt, file.rev);
-  }
-
-  /**
-   * Reserve only a first create. Both CLIs require non-empty remote IDs, so the empty ID denotes an
-   * unresolved attempt, never a receipt. Its revision is the attempted one. No restart, revision change
-   * or account reconnect can safely tell whether the original create succeeded.
-   */
-  reserveCliArtifactSave(
-    connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>, pendingRev?: number,
-  ): boolean {
-    // A reviewed retry keeps the reservation in place. A stop here must never re-enable automatic creation.
-    if (pendingRev !== undefined) {
-      return this.db.prepare(`UPDATE cli_artifact_saves SET rev = ? WHERE connector = ? AND account = ? AND artifact_id = ?
-        AND format = ? AND remote_id = '' AND url IS NULL AND rev = ?`)
-        .run(artifact.rev, connector, account, artifact.artifactId, artifact.format, pendingRev).changes === 1;
-    }
-    return this.db.prepare(`INSERT INTO cli_artifact_saves (connector, account, artifact_id, format, remote_id, url, rev)
-      VALUES (?, ?, ?, ?, '', NULL, ?) ON CONFLICT (connector, account, artifact_id, format) DO NOTHING`)
-      .run(connector, account, artifact.artifactId, artifact.format, artifact.rev).changes === 1;
-  }
-
-  /** Only when the launcher proved no write process started. Never discard a confirmed receipt. */
-  releaseCliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>): boolean {
-    return this.db.prepare(`DELETE FROM cli_artifact_saves WHERE connector = ? AND account = ? AND artifact_id = ? AND format = ?
-      AND rev = ? AND remote_id = '' AND url IS NULL`)
-      .run(connector, account, artifact.artifactId, artifact.format, artifact.rev).changes === 1;
-  }
-
-  /** A pending revision records an attempted create. Only a confirmed receipt carries an ID. */
-  cliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifactSave | { pending: true; rev: number } | undefined {
-    const row = this.db.prepare(`SELECT remote_id AS id, url, rev FROM cli_artifact_saves WHERE connector = ? AND account = ? AND artifact_id = ? AND format = ?`)
-      .get(connector, account, artifact.artifactId, artifact.format) as unknown as StoredCliArtifactSave | undefined;
-    return row?.id === '' ? { pending: true, rev: row.rev } : row;
-  }
-
-  putCliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>, remote: StoredCliArtifactSave): void {
-    this.db.prepare(`INSERT INTO cli_artifact_saves (connector, account, artifact_id, format, remote_id, url, rev) VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT (connector, account, artifact_id, format) DO UPDATE SET remote_id = excluded.remote_id, url = excluded.url, rev = excluded.rev`)
-      .run(connector, account, artifact.artifactId, artifact.format, remote.id, remote.url, remote.rev);
   }
 
   /** The app language at the last Notion sign-in, which names the root page ("<Product> 作品" or "<Product> Artifacts"). */
@@ -2001,8 +1950,8 @@ export class HostStore {
     return this.db.prepare(`SELECT r.bot_id AS botId, 'r' || r.id AS key, json_extract(r.record, '$.rev') AS rev FROM reports r
       JOIN bots b ON b.id = r.bot_id AND b.archived = 0
       JOIN bot_connectors c ON c.bot_id = r.bot_id AND c.connector = ?
-      LEFT JOIN cli_artifact_saves s ON s.connector = ? AND s.account = ? AND s.artifact_id = r.bot_id || '/r' || r.id AND s.format = 'markdown'
-      WHERE s.rev IS NULL OR (s.remote_id <> '' AND s.rev < json_extract(r.record, '$.rev')) ORDER BY r.id`).all(connector, connector, account) as unknown as PendingReport[];
+      LEFT JOIN connector_deliveries s ON s.connector = ? AND s.account = ? AND s.artifact_id = r.bot_id || '/r' || r.id AND s.format = 'markdown'
+      WHERE s.rev IS NULL OR (s.state = 'committed' AND s.rev < json_extract(r.record, '$.rev')) ORDER BY r.id`).all(connector, connector, account) as unknown as PendingReport[];
   }
 
   /** Every standing auto-confirm rule, oldest first (ADR-0084). */
@@ -2050,6 +1999,7 @@ export class HostStore {
 
   private connectorRows(botId: string): BotConnector[] {
     const rows = this.db.prepare(`SELECT connector FROM bot_connectors WHERE bot_id = ? ORDER BY connector`).all(botId) as unknown as { connector: BotConnector }[];
+    if (rows.some(row => !BOT_CONNECTORS.includes(row.connector))) throw new StoreConflictError('Unsupported Bot connector');
     return rows.map(row => row.connector);
   }
 

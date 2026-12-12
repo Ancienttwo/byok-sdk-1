@@ -11,6 +11,8 @@ import { translateWidget, type WidgetActionTable } from '../../widgets/translate
 import { validateWidgetArgs } from '../../widgets/validate.ts';
 import { boundBlockOf, withUpgradeMounts, type UpgradeMount } from '../reports/upgrade.ts';
 import { itemConfig, TASK_OBSERVATION_SOURCE } from '../genui/config.ts';
+import { importCliReceipts } from './deliveries.ts';
+import { BOT_CONNECTORS, type BotConnector } from './types.ts';
 
 /**
  * The one-shot conversion of schema-17 widget and report rows into gen-ui item records (#2975 decision 5). Pure: the
@@ -28,15 +30,15 @@ import { itemConfig, TASK_OBSERVATION_SOURCE } from '../genui/config.ts';
  * keys or the copy.
  */
 
-/** The one older store schema that this build moves to its own. */
-export const MIGRATABLE_SCHEMA = 17;
+export type MigratableSchema = 17 | 18;
+export const canMigrateStore = (version: unknown): version is MigratableSchema => version === 17 || version === 18;
 export const TOPIC_DECISIONS_PENDING = 'schema17_topic_decisions_pending';
 
 export class StoreMigrationRefused extends Error {
   readonly row: string;
   readonly rule: string;
   constructor(row: string, rule: string, detail: string) {
-    super(`Host store row ${row} cannot move to schema 18 (${rule}): ${detail}`);
+    super(`Host store row ${row} cannot move to schema 19 (${rule}): ${detail}`);
     this.name = 'StoreMigrationRefused';
     this.row = row;
     this.rule = rule;
@@ -385,12 +387,12 @@ function createPrivateFile(file: string): void {
 }
 
 /**
- * Keeps the checkpointed schema-17 main file as `<file>.schema17` before the swap, so a reverted Host can be given its
+ * Keeps the checkpointed main file as `<file>.schema<source>` before the swap, so a reverted Host can be given its
  * store back. A hard link shares the file and its mode; where linking fails, a private copy takes the original mode
  * before exposure. The main path never lacks a complete store, and a backup from an earlier run is replaced.
  */
-function keepSchema17Backup(file: string, mode: number): void {
-  const backup = `${file}.schema17`;
+function keepBackup(file: string, mode: number, source: MigratableSchema): void {
+  const backup = `${file}.schema${source}`;
   rmSync(backup, { force: true });
   try {
     linkSync(file, backup);
@@ -424,75 +426,115 @@ function keepSchema17Backup(file: string, mode: number): void {
   try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
-/**
- * Moves the schema-17 store at `file` to schema 18. It reads a private snapshot of the file and its WAL, writes the new
- * store beside it from `schemaSql`, copies every table but `widgets` and `reports` as it is, and writes those two from
- * `convert`. Only then does it touch the old store: a checkpoint folds its WAL into the main file, so no old WAL can be
- * replayed onto the new file, `<file>.schema17` keeps it, and a rename replaces it. A refusal or a failure before the
- * checkpoint leaves the old files as they were. A checkpoint that another connection keeps busy refuses: the WAL stays
- * and the main file holds the same schema-17 store. A failure or a crash after the checkpoint and before the rename
- * leaves a complete schema-17 store, which migrates again.
- */
-export function migrateHostStore(file: string, schemaSql: string, convert: (db: DatabaseSync) => ConvertedRows): void {
-  const mode = statSync(file).mode & 0o777;
-  const target = `${file}.schema-18`;
-  rmSync(target, { force: true });
-  let dropped: ReadonlyMap<number, string> = new Map();
-  readSqliteSnapshot(file, (old, copyPath) => {
-    const rows = convert(old);
-    dropped = rows.dropped;
-    let built = false;
-    let db: DatabaseSync | undefined;
-    try {
-      createPrivateFile(target);
-      // Tables copy in name order, children before parents; `foreign_key_check` checks the whole store once at the end.
-      db = new DatabaseSync(target, { enableForeignKeyConstraints: false });
-      db.prepare('ATTACH DATABASE ? AS old').run(copyPath);
-      db.exec('BEGIN');
-      db.exec(schemaSql);
-      // Schema 17 gained tables without a version bump (standing_rules, hidden_roots): a store written before one joined
-      // starts it empty. A table this build does not know refuses the store.
-      const known = new Set(userTables(db, 'main'));
-      const tables = userTables(db, 'old');
-      const unknown = tables.filter(table => !known.has(table));
-      if (unknown.length > 0) throw new StoreMigrationRefused('schema', 'tables', `the store has tables schema 17 lacks: ${unknown.join(', ')}`);
-      for (const table of tables) {
-        if (table === 'meta') db.exec(`INSERT OR REPLACE INTO main.meta SELECT key, value FROM old.meta WHERE key <> 'schema'`);
-        else if (table !== 'widgets' && table !== 'reports') {
-          // By name: a store written before a column with a default joined schema 17 (topics.budget, topic_posts.kind)
-          // leaves it at that default.
-          const names = (db.prepare(`PRAGMA old.table_info("${table}")`).all() as unknown as { name: string }[]).map(c => c.name);
-          const columns = names.map(name => `"${name}"`).join(', ');
-          db.exec(`INSERT INTO main."${table}" (${columns}) SELECT ${columns} FROM old."${table}"`);
-        }
+// Frozen source shape, used only in the private conversion. The 17 report converter removes
+// inadmissible reports' receipts before the shared importer consumes and drops this staging table.
+const LEGACY_CLI_SCHEMA = `
+CREATE TABLE cli_artifact_saves (
+  connector TEXT NOT NULL CHECK (connector IN ('feishu', 'dingtalk')), account TEXT NOT NULL,
+  artifact_id TEXT NOT NULL, format TEXT NOT NULL CHECK (format IN ('markdown', 'html', 'pdf')),
+  remote_id TEXT NOT NULL, url TEXT, rev INTEGER NOT NULL CHECK (rev >= 1),
+  PRIMARY KEY (connector, account, artifact_id, format)
+) STRICT;`;
+
+function copySourceTables(db: DatabaseSync, source: MigratableSchema): void {
+  const known = new Set(userTables(db, 'main'));
+  known.delete('connector_connections');
+  known.delete('connector_deliveries');
+  const tables = userTables(db, 'old');
+  if (tables.some(table => !known.has(table)) || (source === 18 && tables.length !== known.size)) {
+    throw new StoreMigrationRefused('schema', 'tables', `unexpected or missing tables in schema ${source}`);
+  }
+  for (const table of tables) {
+    // Table names are from the destination allowlist. Reject extra columns even on tables for which
+    // conversion reads only selected fields: an unsupported field must not silently disappear.
+    const names = db.prepare(`PRAGMA old.table_xinfo("${table}")`).all().map(row => String(row.name));
+    const legacyWidget = source === 17 && table === 'widgets';
+    const legacyReport = source === 17 && table === 'reports';
+    const expected = legacyWidget ? ['id', 'bot_id', 'thread_id', 'turn_id', 'anchor', 'item']
+      : legacyReport ? ['id', 'bot_id', 'thread_id', 'turn_id', 'anchor', 'rev', 'payload', 'subjects', 'items']
+      : db.prepare(`PRAGMA main.table_info("${table}")`).all().map(row => String(row.name));
+    const missing = expected.filter(name => !names.includes(name));
+    // Pre-release 17 added tables and defaulted columns in place. 18 also gained the two request columns.
+    if (names.some(name => !expected.includes(name)) || missing.some(name => {
+      if (source === 18) return !(table === 'widgets' && name === 'request' || table === 'reports' && name === 'requests');
+      if (table === 'cli_artifact_saves') return name !== 'rev' && name !== 'url';
+      return legacyWidget || legacyReport || table === 'meta';
+    })) throw new StoreMigrationRefused(table, 'columns', `unexpected or missing columns in schema ${source}`);
+    if (legacyWidget || legacyReport) continue;
+    if (table === 'meta') {
+      db.exec(`INSERT OR REPLACE INTO main.meta SELECT key, value FROM old.meta WHERE key <> 'schema'`);
+    } else {
+      const columns = names.map(name => `"${name}"`).join(', ');
+      const order = table === 'bot_connectors' ? ' ORDER BY rowid' : '';
+      db.exec(`INSERT INTO main."${table}" (${columns}) SELECT ${columns} FROM old."${table}"${order}`);
+    }
+    if (table === 'bot_connectors') {
+      for (const { connector } of db.prepare('SELECT DISTINCT connector FROM main.bot_connectors').all()) {
+        if (!BOT_CONNECTORS.includes(connector as BotConnector)) throw new StoreMigrationRefused(table, 'connector', 'unsupported Bot connector');
       }
+    }
+  }
+  db.exec('DELETE FROM main.sqlite_sequence; INSERT INTO main.sqlite_sequence SELECT * FROM old.sqlite_sequence');
+}
+
+/**
+ * Both precheck and open build the same complete target. SQLite's empty filename creates a private
+ * temporary database for precheck. No intermediate schema is installed or exposed to a running Host.
+ */
+export function buildMigratedStore(old: DatabaseSync, copyPath: string, schemaSql: string, source: MigratableSchema, target = ''): ReadonlyMap<number, string> {
+  if (old.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value !== source) {
+    throw new StoreMigrationRefused('schema', 'changed', 'store changed during migration');
+  }
+  const rows = source === 17 ? convertStoreRows(old) : undefined;
+  // Children may precede parents. Validate the complete copy before committing.
+  const db = new DatabaseSync(target, { enableForeignKeyConstraints: false });
+  try {
+    db.prepare('ATTACH DATABASE ? AS old').run(copyPath);
+    db.exec('BEGIN');
+    db.exec(schemaSql);
+    db.exec(LEGACY_CLI_SCHEMA);
+    copySourceTables(db, source);
+    if (rows) {
       // The K8 ledger and approval snapshots open later. Keep this marker across a crash after the file swap.
       if (db.prepare('SELECT 1 FROM main.topics LIMIT 1').get()) {
         db.prepare('INSERT OR REPLACE INTO main.meta (key, value) VALUES (?, 1)').run(TOPIC_DECISIONS_PENDING);
       }
-      db.exec('DELETE FROM main.sqlite_sequence; INSERT INTO main.sqlite_sequence SELECT * FROM old.sqlite_sequence');
       const widget = db.prepare(`INSERT INTO main.widgets (id, bot_id, thread_id, turn_id, anchor, component, record, actions)
         SELECT id, bot_id, thread_id, turn_id, anchor, ?, ?, ? FROM old.widgets WHERE id = ?`);
       for (const [id, { component, record, actions }] of rows.widgets) widget.run(component, JSON.stringify(record), JSON.stringify(actions), id);
       const report = db.prepare(`INSERT INTO main.reports (id, bot_id, thread_id, turn_id, anchor, spec, record)
         SELECT id, bot_id, thread_id, turn_id, anchor, ?, ? FROM old.reports WHERE id = ?`);
       for (const [id, { spec, record }] of rows.reports) report.run(JSON.stringify(spec), JSON.stringify(record), id);
-      const receipts = REPORT_RECEIPTS.map(sql => db!.prepare(sql));
+      const receipts = REPORT_RECEIPTS.map(sql => db.prepare(sql));
       for (const id of rows.dropped.keys()) {
         const { bot_id: bot } = db.prepare('SELECT bot_id FROM old.reports WHERE id = ?').get(id) as { bot_id: string };
         for (const receipt of receipts) receipt.run({ bot, key: `r${id}` });
       }
-      if (db.prepare('PRAGMA main.foreign_key_check').all().length > 0) throw new StoreMigrationRefused('schema', 'foreign_keys', 'a row names a missing parent');
-      db.exec('COMMIT');
-      db.exec('DETACH DATABASE old');
-      built = true;
-    } finally {
-      db?.close();
-      if (!built) rmSync(target, { force: true });
     }
-  });
+    importCliReceipts(db);
+    if (db.prepare('PRAGMA main.foreign_key_check').all().length > 0) throw new StoreMigrationRefused('schema', 'foreign_keys', 'a row names a missing parent');
+    db.exec('COMMIT');
+    return rows?.dropped ?? new Map();
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Create the replacement beside the original. Only after conversion succeeds, checkpoint the live
+ * WAL, retain the matching source backup and atomically replace the file. A busy checkpoint refuses
+ * the migration. Either side of the rename leaves a complete store at the main path.
+ */
+export function migrateHostStore(file: string, schemaSql: string, source: MigratableSchema): void {
+  const mode = statSync(file).mode & 0o777;
+  const target = `${file}.schema-19`;
+  rmSync(target, { force: true });
+  createPrivateFile(target);
   let swapped = false;
+  let dropped: ReadonlyMap<number, string> | undefined;
   try {
+    dropped = readSqliteSnapshot(file, (old, copyPath) => buildMigratedStore(old, copyPath, schemaSql, source, target));
+    if (!dropped) throw new StoreMigrationRefused('schema', 'changed', 'source store disappeared');
     const fd = openSync(target, 'r+');
     try {
       if (process.platform !== 'win32') fchmodSync(fd, mode);
@@ -509,7 +551,7 @@ export function migrateHostStore(file: string, schemaSql: string, convert: (db: 
     } finally {
       live.close();
     }
-    keepSchema17Backup(file, mode);
+    keepBackup(file, mode, source);
     renameSync(target, file);
     swapped = true;
   } finally {
@@ -517,5 +559,5 @@ export function migrateHostStore(file: string, schemaSql: string, convert: (db: 
   }
   for (const sidecar of [`${file}-wal`, `${file}-shm`]) rmSync(sidecar, { force: true });
   // Once per report, after the swap: the precheck converts the same rows and must not log them again.
-  for (const [id, rule] of dropped) console.error(`Host store report r${id} has no admissible form in schema 18 and was dropped (${rule})`);
+  for (const [id, rule] of dropped) console.error(`Host store report r${id} has no admissible form in schema 19 and was dropped (${rule})`);
 }

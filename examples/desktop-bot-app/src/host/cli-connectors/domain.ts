@@ -3,9 +3,11 @@ import { z } from 'zod';
 import { CLI_ARTIFACT_FORMATS, type CliConnectorId, type CliConnectorMethods, type CliSavedArtifact } from '../../bridge/domains/cli-connectors.ts';
 import { BridgeError, type HostBridgeEvent } from '../../bridge/protocol.ts';
 import type { HostDomain, HostContext } from '../domains.ts';
+import type { Receipt } from '../store/deliveries.ts';
 import type { HostStore } from '../store/store.ts';
 import { managedCli } from './cli.ts';
-import { CliConnectorService, CliLaunchError, CliMissingError, CliSavePendingError, type StoredCliArtifact } from './service.ts';
+import { CliConnectorService, CliLaunchError, CliMissingError, CliSavePendingError } from './service.ts';
+import { cliConnectorTraits } from './traits.ts';
 import { dingtalkCli, feishuCli } from './vendors.ts';
 
 const login = z.strictObject({ mode: z.enum(['device-code', 'browser']).default('device-code') });
@@ -31,7 +33,7 @@ function noParams(params: unknown): void {
   if (params != null) throw new BridgeError('invalid_params', 'This connector request takes no parameters.');
 }
 
-const artifactView = ({ url, rev }: StoredCliArtifact): CliSavedArtifact => ({ url, rev });
+const artifactView = ({ url, rev }: Receipt): CliSavedArtifact => ({ url, rev });
 
 /** Child errors and filesystem exceptions can contain command arguments or local paths. */
 export async function connectorCall<T>(operation: () => Promise<T>): Promise<T> {
@@ -44,16 +46,12 @@ export async function connectorCall<T>(operation: () => Promise<T>): Promise<T> 
 }
 
 export function createCliConnectors(
-  root: string, store: Pick<HostStore, 'cliArtifactSave' | 'reserveCliArtifactSave' | 'releaseCliArtifactSave' | 'putCliArtifactSave'>, onEvent: ((event: HostBridgeEvent) => void) | undefined,
+  root: string, store: Pick<HostStore, 'deliveries'>, onEvent: ((event: HostBridgeEvent) => void) | undefined,
   shutdown?: AbortSignal, onConnected?: (id: CliConnectorId) => void,
 ) {
+  store.deliveries.recover();
   const connector = (id: CliConnectorId, vendor: typeof feishuCli) => new CliConnectorService(
-    managedCli(root, id), vendor, {
-      get: (account, input) => store.cliArtifactSave(id, account, input),
-      reserve: (account, input, pendingRev) => store.reserveCliArtifactSave(id, account, input, pendingRev),
-      release: (account, input) => store.releaseCliArtifactSave(id, account, input),
-      put: (account, input, remote) => store.putCliArtifactSave(id, account, input, remote),
-    },
+    managedCli(root, id), vendor, cliConnectorTraits[id], store.deliveries,
     path.join(root, 'host', 'connector-staging'),
     auth => onEvent?.({ event: `${id}.auth`, auth }),
     shutdown,
@@ -65,11 +63,11 @@ export function createCliConnectors(
 export type CliConnectors = ReturnType<typeof createCliConnectors>;
 
 export async function createCliConnectorDomain(context: Pick<HostContext, 'cliConnectors'>): Promise<HostDomain<CliConnectorMethods>> {
-  const handlers = (service: CliConnectorService, browser: boolean) => ({
+  const handlers = (service: CliConnectorService) => ({
     view(params: unknown) { noParams(params); return connectorCall(() => service.view()); },
     connect(params: unknown) {
       const { mode } = parse(login, params ?? {});
-      if (mode === 'browser' && !browser) throw new BridgeError('invalid_params', 'Feishu uses device-code sign-in.');
+      if (!service.traits.auth.modes.includes(mode)) throw new BridgeError('invalid_params', 'Feishu uses device-code sign-in.');
       return connectorCall(() => service.connect(mode));
     },
     cancel(params: unknown) { noParams(params); return connectorCall(() => service.cancel()); },
@@ -94,8 +92,8 @@ export async function createCliConnectorDomain(context: Pick<HostContext, 'cliCo
       return connectorCall(() => service.sendToSelf(text));
     },
   });
-  const feishu = handlers(context.cliConnectors.feishu, false);
-  const dingtalk = handlers(context.cliConnectors.dingtalk, true);
+  const feishu = handlers(context.cliConnectors.feishu);
+  const dingtalk = handlers(context.cliConnectors.dingtalk);
   return {
     handlers: {
       'feishu.view': feishu.view, 'feishu.connect': feishu.connect, 'feishu.cancel': feishu.cancel,

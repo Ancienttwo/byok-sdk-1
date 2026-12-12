@@ -6,11 +6,13 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { HostSurfaceItem } from '@aimpact-inc/gen-ui-host';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { seedReport } from '../../test/report-store.test-support.ts';
 import { isPlainObject } from '../../widgets/spec.ts';
 import { GOLDEN } from '../../widgets/fixtures.ts';
 import { itemConfig } from '../genui/config.ts';
 import { HostStore, inspectHostStore } from './store.ts';
-import { convertStoreRows, migrateHostStore, migrateReport as migrateReportRow, migrateWidget, StoreMigrationRefused, TOPIC_DECISIONS_PENDING, type MigratedReport } from './migrate-18.ts';
+import { DELIVERY_SCHEMA } from './deliveries.ts';
+import { migrateHostStore, migrateReport as migrateReportRow, migrateWidget, StoreMigrationRefused, TOPIC_DECISIONS_PENDING, type MigratedReport } from './migrate-18.ts';
 
 const finance = GOLDEN.find(fixture => fixture.item.snapshot !== null && Object.hasOwn(fixture.item.snapshot as object, 'subject'))!.item;
 const { subject: _subject, ...withoutSubject } = finance.snapshot as unknown as Record<string, unknown>;
@@ -180,20 +182,23 @@ describe('schema-17 report rows', () => {
 const RECEIPTS = `
 CREATE TABLE artifact_saves (service TEXT NOT NULL, bot_id TEXT NOT NULL, artifact_key TEXT NOT NULL, kind TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY (service, bot_id, artifact_key, kind)) STRICT;
 CREATE TABLE notion_saves (bot_id TEXT NOT NULL, artifact_key TEXT NOT NULL, kind TEXT NOT NULL, page_id TEXT NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY (bot_id, artifact_key, kind)) STRICT;
-CREATE TABLE cli_artifact_saves (connector TEXT NOT NULL, account TEXT NOT NULL, artifact_id TEXT NOT NULL, format TEXT NOT NULL, remote_id TEXT NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY (connector, account, artifact_id, format)) STRICT;`;
+`;
+const CLI_RECEIPTS = `CREATE TABLE cli_artifact_saves (connector TEXT NOT NULL, account TEXT NOT NULL,
+  artifact_id TEXT NOT NULL, format TEXT NOT NULL, remote_id TEXT NOT NULL, url TEXT, rev INTEGER NOT NULL,
+  PRIMARY KEY (connector, account, artifact_id, format)) STRICT;`;
 const OLD_SCHEMA = `CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT; INSERT INTO meta VALUES ('schema', 17), ('widget_seq', 1);
 CREATE TABLE entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT UNIQUE) STRICT;
 CREATE TABLE topics (id TEXT PRIMARY KEY, viewed INTEGER NOT NULL) STRICT; INSERT INTO topics VALUES ('t1', 3);
 CREATE TABLE widgets (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, anchor INTEGER NOT NULL, item TEXT NOT NULL) STRICT;
 CREATE TABLE widget_actions (widget_id INTEGER NOT NULL REFERENCES widgets (id), action TEXT NOT NULL, action_key TEXT NOT NULL REFERENCES entries (action_id), PRIMARY KEY (widget_id, action)) STRICT;
-CREATE TABLE reports (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, anchor INTEGER NOT NULL, rev INTEGER NOT NULL, payload TEXT NOT NULL, subjects TEXT NOT NULL, items TEXT NOT NULL) STRICT;${RECEIPTS}`;
-const NEW_SCHEMA = `CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT; INSERT INTO meta VALUES ('schema', 18), ('widget_seq', 0);
+CREATE TABLE reports (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, anchor INTEGER NOT NULL, rev INTEGER NOT NULL, payload TEXT NOT NULL, subjects TEXT NOT NULL, items TEXT NOT NULL) STRICT;${RECEIPTS}${CLI_RECEIPTS}`;
+const NEW_SCHEMA = `CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT; INSERT INTO meta VALUES ('schema', 19), ('widget_seq', 0);
 CREATE TABLE entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, action_id TEXT UNIQUE) STRICT;
 CREATE TABLE topics (id TEXT PRIMARY KEY, viewed INTEGER NOT NULL, budget INTEGER) STRICT;
 CREATE TABLE standing_rules (id TEXT PRIMARY KEY) STRICT;
 CREATE TABLE widgets (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, anchor INTEGER NOT NULL, component TEXT NOT NULL, record TEXT NOT NULL, actions TEXT NOT NULL) STRICT;
 CREATE TABLE widget_actions (widget_id INTEGER NOT NULL REFERENCES widgets (id), action TEXT NOT NULL, action_key TEXT NOT NULL REFERENCES entries (action_id), PRIMARY KEY (widget_id, action)) STRICT;
-CREATE TABLE reports (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, anchor INTEGER NOT NULL, spec TEXT NOT NULL, record TEXT NOT NULL) STRICT;${RECEIPTS}`;
+CREATE TABLE reports (id INTEGER PRIMARY KEY, bot_id TEXT NOT NULL, thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, anchor INTEGER NOT NULL, spec TEXT NOT NULL, record TEXT NOT NULL) STRICT;${RECEIPTS}${DELIVERY_SCHEMA}`;
 
 describe('migrateHostStore', () => {
   let dir: string | undefined;
@@ -201,7 +206,7 @@ describe('migrateHostStore', () => {
 
   /** A schema-17 store whose rows sit in a WAL that a writer left without a checkpoint, as a crash does. */
   function store17(widgets: readonly (readonly [number, string])[], reports: readonly (readonly [number, number, string, string])[] = [], rows = ''): string {
-    dir = mkdtempSync(path.join(os.tmpdir(), 'host-store-18-'));
+    dir = mkdtempSync(path.join(os.tmpdir(), 'host-store-19-'));
     const file = path.join(dir, 'store.sqlite');
     execFileSync(process.execPath, ['-e', `
       const { DatabaseSync } = require('node:sqlite');
@@ -223,43 +228,43 @@ describe('migrateHostStore', () => {
 
   it.each([
     ['notion_saves', "INSERT INTO notion_saves VALUES ('b', 'r9', 'report', 'n9')"],
-    ['cli_artifact_saves', "INSERT INTO cli_artifact_saves VALUES ('feishu', 'me', 'b/r9', 'markdown', 'x9')"],
+    ['cli_artifact_saves', "INSERT INTO cli_artifact_saves VALUES ('feishu', 'me', 'b/r9', 'markdown', 'x9', NULL)"],
   ])('refuses to lose %s mappings when the saved revision is unknown (#3163)', (table, seed) => {
     const file = store17([[1, JSON.stringify({ ...finance, id: 'w1' })]], [], preRevisionReceipts + seed);
     const before = [digest(file), digest(`${file}-wal`)];
-    const reason = `${table} cannot move to schema 18 (missing_saved_revision)`;
+    const reason = `${table} cannot move to schema 19 (missing_saved_revision)`;
     expect(inspectHostStore(file)).toMatchObject({
       verdict: 'rejected', code: 'host_store_migration_refused', reason: expect.stringContaining(reason),
     });
     expect(() => HostStore.open(file)).toThrow(reason);
     expect([digest(file), digest(`${file}-wal`)]).toEqual(before);
-    expect(existsSync(`${file}.schema-18`)).toBe(false);
+    expect(existsSync(`${file}.schema-19`)).toBe(false);
     expect(existsSync(`${file}.schema17`)).toBe(false);
   });
 
   it('folds the WAL and copies by column name, including empty older receipt tables', () => {
     const file = store17([[1, JSON.stringify({ ...finance, id: 'w1' })]], [], preRevisionReceipts);
     expect(existsSync(`${file}-wal`)).toBe(true);
-    migrateHostStore(file, NEW_SCHEMA, convertStoreRows);
+    migrateHostStore(file, NEW_SCHEMA, 17);
     const migrated = new DatabaseSync(file, { readOnly: true });
     try {
       expect(migrated.prepare(`SELECT key, value FROM meta ORDER BY key`).all()).toEqual([
-        { key: 'schema', value: 18 }, { key: TOPIC_DECISIONS_PENDING, value: 1 }, { key: 'widget_seq', value: 1 },
+        { key: 'schema', value: 19 }, { key: TOPIC_DECISIONS_PENDING, value: 1 }, { key: 'widget_seq', value: 1 },
       ]);
       expect(migrated.prepare(`SELECT name, seq FROM sqlite_sequence`).all()).toEqual([{ name: 'entries', seq: 2 }]);
       expect(migrated.prepare(`SELECT component FROM widgets`).all()).toEqual([{ component: finance.component }]);
       expect(migrated.prepare(`SELECT count(*) AS n FROM widget_actions`).get()).toEqual({ n: 1 });
       expect(migrated.prepare(`SELECT id, viewed, budget FROM topics`).all()).toEqual([{ id: 't1', viewed: 3, budget: null }]);
       expect(migrated.prepare(`SELECT count(*) AS n FROM standing_rules`).get()).toEqual({ n: 0 });
-      expect(migrated.prepare(`SELECT (SELECT count(*) FROM notion_saves) + (SELECT count(*) FROM cli_artifact_saves) AS n`).get()).toEqual({ n: 0 });
+      expect(migrated.prepare(`SELECT (SELECT count(*) FROM notion_saves) + (SELECT count(*) FROM connector_deliveries) AS n`).get()).toEqual({ n: 0 });
     } finally {
       migrated.close();
     }
-    expect(existsSync(`${file}.schema-18`)).toBe(false);
+    expect(existsSync(`${file}.schema-19`)).toBe(false);
   });
 
   it.each([true, false])('upgrades once with the #3156 topic tables present: %s (#3163)', async present => {
-    dir = mkdtempSync(path.join(os.tmpdir(), 'host-topics-18-'));
+    dir = mkdtempSync(path.join(os.tmpdir(), 'host-topics-19-'));
     const file = path.join(dir, 'store.sqlite');
     // The two schema-17 variants differ only in the presence of these topic tables. Build the unchanged
     // tables from the Host and give widgets and reports their old storage shape.
@@ -268,6 +273,9 @@ describe('migrateHostStore', () => {
     try {
       source.exec(`
         UPDATE meta SET value = 17 WHERE key = 'schema';
+        DROP TABLE connector_deliveries;
+        DROP TABLE connector_connections;
+        ${CLI_RECEIPTS}
         DROP TABLE widgets;
         DROP TABLE reports;
         CREATE TABLE widgets (id INTEGER PRIMARY KEY, bot_id TEXT, thread_id TEXT, turn_id TEXT, anchor INTEGER, item TEXT);
@@ -289,7 +297,7 @@ describe('migrateHostStore', () => {
     const load = vi.fn(async () => [{
       id: 'd', topicId: 't', botId: 'b', kind: 'choice' as const, question: 'q', answer: 'recovered', by: 'owner' as const, at: 3,
     }]);
-    // The second open reads schema 18 and must not replace the rollback copy.
+    // The second open reads schema 19 and must not replace the rollback copy.
     for (let n = 0; n < 2; n++) {
       const store = HostStore.open(file);
       try {
@@ -300,20 +308,120 @@ describe('migrateHostStore', () => {
           { botId: 'b', at: 3, kind: 'choice', by: 'owner', question: 'q', answer: present ? 'a' : 'recovered' },
         ]);
         expect(store.topicFiles('t')).toEqual(present ? [{ path: 'report.txt', at: 4 }] : []);
-        expect(store.cliArtifactSave('feishu', 'account', { artifactId: 'b/r9', format: 'markdown' })).toMatchObject({ id: 'copy', rev: 2 });
+        expect(store.deliveries.get('feishu', 'account', { artifactId: 'b/r9', format: 'markdown' })).toMatchObject({ id: 'copy', rev: 2 });
       } finally { store.close(); }
       expect(digest(`${file}.schema17`)).toBe(before);
     }
   });
 
-  it('keeps the schema-17 file as <store>.schema17, replacing an older backup, and puts schema 18 at the main path with its mode', () => {
+  function store18(extra = ''): string {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'host-store-18-'));
+    const file = path.join(dir, 'store.sqlite');
+    const store = HostStore.open(file);
+    try {
+      store.saveBot({ id: 'b', name: 'Reader', role: 'role', persona: '', model: 'pi' }, () => {});
+      store.recordInput('k1', 'b', 'thread', 'retained input');
+      seedReport(store, {
+        activeTurn: () => ({ id: 'turn', botId: 'b', threadId: 'thread', source: 'user' }), inputRoot: () => undefined,
+      });
+    } finally { store.close(); }
+    const source = new DatabaseSync(file);
+    try {
+      source.exec(`
+        UPDATE meta SET value = 18 WHERE key = 'schema';
+        DROP TABLE connector_deliveries;
+        DROP TABLE connector_connections;
+        ${CLI_RECEIPTS}
+        DROP TABLE bot_connectors;
+        CREATE TABLE bot_connectors (bot_id TEXT NOT NULL REFERENCES bots (id),
+          connector TEXT NOT NULL CHECK (connector IN ('feishu', 'dingtalk')), PRIMARY KEY (bot_id, connector)) STRICT;
+        INSERT INTO bot_connectors VALUES ('b', 'feishu');
+        INSERT INTO groups (id, name, created) VALUES ('g', 'group', 1);
+        INSERT INTO topics (id, group_id, title, created) VALUES ('t', 'g', 'topic', 2);
+        INSERT INTO topic_files VALUES ('t', 'retained.txt', 3);
+        INSERT INTO cli_artifact_saves VALUES
+          ('feishu', 'a', 'b/r1', 'markdown', 'copy', 'https://example.com/doc', 2),
+          ('feishu', 'b', 'b/r1', 'markdown', '', NULL, 1),
+          ('dingtalk', 'a', 'b/r1', 'html', 'node', NULL, 3);
+        ${extra}
+      `);
+    } finally { source.close(); }
+    return file;
+  }
+
+  it.each([true, false])('moves 18 directly to 19 once, preserving 17 topic import pending: %s', async pending => {
+    const file = store18(pending ? `INSERT INTO meta VALUES ('${TOPIC_DECISIONS_PENDING}', 1)` : '');
+    writeFileSync(`${file}.schema17`, 'retained older backup');
+    const before = digest(file);
+    expect(inspectHostStore(file).verdict).toBe('accepted');
+    expect(digest(file)).toBe(before);
+    expect(existsSync(`${file}.schema18`)).toBe(false);
+    const load = vi.fn(async () => []);
+    const target = { artifactId: 'b/r1', format: 'markdown' };
+    let attempt: string | undefined;
+    for (let n = 0; n < 2; n++) {
+      const store = HostStore.open(file);
+      try {
+        expect(store.botConnectors('b')).toEqual(['feishu']);
+        expect(() => store.setBotConnector('b', 'unknown' as never, true)).toThrow('Unsupported Bot connector');
+        expect(store.topicFiles('t')).toEqual([{ path: 'retained.txt', at: 3 }]);
+        await store.backfillTopicDecisions(load);
+        expect(load).toHaveBeenCalledTimes(pending ? 1 : 0);
+        expect(store.deliveries.get('feishu', 'a', target)).toEqual({ id: 'copy', url: 'https://example.com/doc', rev: 2 });
+        expect(store.deliveries.get('dingtalk', 'a', { ...target, format: 'html' })).toEqual({ id: 'node', url: null, rev: 3 });
+        const uncertain = store.deliveries.get('feishu', 'b', target);
+        expect(uncertain).toMatchObject({ state: 'uncertain', rev: 1 });
+        if (!uncertain || !('attempt' in uncertain)) throw new Error('Missing uncertain delivery');
+        attempt ??= uncertain.attempt;
+        expect(uncertain.attempt).toBe(attempt);
+        expect(store.deliveries.prepare('feishu', 'b', { ...target, rev: 2 })).toBeUndefined();
+      } finally { store.close(); }
+      expect(digest(`${file}.schema18`)).toBe(before);
+      expect(readFileSync(`${file}.schema17`, 'utf8')).toBe('retained older backup');
+    }
+    const db = new DatabaseSync(file, { readOnly: true });
+    const backup = new DatabaseSync(`${file}.schema18`, { readOnly: true });
+    try {
+      for (const table of ['widgets', 'reports']) {
+        const original = backup.prepare(`SELECT * FROM ${table}`).all();
+        expect(original).toHaveLength(1);
+        expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual(original);
+      }
+      expect(db.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value).toBe(19);
+      expect(db.prepare("SELECT text FROM entries WHERE action_id = 'k1'").get()?.text).toBe('retained input');
+      expect(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'bot_connectors'").get()?.sql).not.toContain('feishu');
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'cli_artifact_saves'").get()).toBeUndefined();
+      expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+    } finally { backup.close(); db.close(); }
+  });
+
+  it.each([
+    ['unknown receipt field', 'ALTER TABLE cli_artifact_saves ADD COLUMN unsupported TEXT'],
+    ['missing revision', 'ALTER TABLE cli_artifact_saves DROP COLUMN rev'],
+    ['missing table', 'DROP TABLE cli_artifact_saves'],
+    ['unrecognized table', 'CREATE TABLE other (id TEXT)'],
+    ['unconfirmed URL', "UPDATE cli_artifact_saves SET url = 'https://example.com/wrong' WHERE remote_id = ''"],
+    ['blank confirmed ID', "UPDATE cli_artifact_saves SET remote_id = ' ' WHERE remote_id = 'node'"],
+    ['invalid switch', "PRAGMA ignore_check_constraints = ON; UPDATE bot_connectors SET connector = 'unknown'"],
+  ])('refuses schema 18 with %s without replacing the source or backup', (_label, edit) => {
+    const file = store18(edit);
+    writeFileSync(`${file}.schema18`, 'prior backup');
+    const before = digest(file);
+    expect(inspectHostStore(file)).toMatchObject({ verdict: 'rejected', code: 'host_store_migration_refused' });
+    expect(() => HostStore.open(file)).toThrow('cannot move to schema 19');
+    expect(digest(file)).toBe(before);
+    expect(existsSync(`${file}.schema-19`)).toBe(false);
+    expect(readFileSync(`${file}.schema18`, 'utf8')).toBe('prior backup');
+  });
+
+  it('keeps the schema-17 file as <store>.schema17, replacing an older backup, and puts schema 19 at the main path with its mode', () => {
     const file = store17([[1, JSON.stringify({ ...finance, id: 'w1' })]]);
     const folded = new DatabaseSync(file);
     try { folded.exec('PRAGMA wal_checkpoint(TRUNCATE)'); } finally { folded.close(); }
     if (process.platform !== 'win32') chmodSync(file, 0o600);
     writeFileSync(`${file}.schema17`, 'an earlier run');
     const before = digest(file);
-    migrateHostStore(file, NEW_SCHEMA, convertStoreRows);
+    migrateHostStore(file, NEW_SCHEMA, 17);
     expect(digest(`${file}.schema17`)).toBe(before);
     expect(statSync(`${file}.schema17`).mode).toBe(statSync(file).mode);
     if (process.platform !== 'win32') {
@@ -322,7 +430,7 @@ describe('migrateHostStore', () => {
     }
     const migrated = new DatabaseSync(file, { readOnly: true });
     try {
-      expect(migrated.prepare(`SELECT value FROM meta WHERE key = 'schema'`).get()).toEqual({ value: 18 });
+      expect(migrated.prepare(`SELECT value FROM meta WHERE key = 'schema'`).get()).toEqual({ value: 19 });
     } finally {
       migrated.close();
     }
@@ -335,7 +443,7 @@ describe('migrateHostStore', () => {
     // and w06, which is degraded and whose title fails its own number check.
     const report = oldReport([w01, w06, w08, w09], undefined, 'HBLH: market cap 152.8bn, P/E 11.4倍, ROE 14.2%.');
     const file = store17([[1, JSON.stringify(w01)], [6, JSON.stringify(w06)], [8, JSON.stringify(w08)], [9, JSON.stringify(w09)], [90, turkey]], [[2, 3, ...report]]);
-    migrateHostStore(file, NEW_SCHEMA, convertStoreRows);
+    migrateHostStore(file, NEW_SCHEMA, 17);
     const migrated = new DatabaseSync(file, { readOnly: true });
     try {
       const widgets = new Map((migrated.prepare('SELECT id, record FROM widgets ORDER BY id').all() as { id: number; record: string }[])
@@ -364,12 +472,12 @@ describe('migrateHostStore', () => {
       INSERT INTO artifact_saves VALUES ('drive', 'b', 'r2', 'report_pdf', 'f2'), ('drive', 'b', 'r3', 'report_pdf', 'f3'),
         ('onedrive', 'b', 'r3', 'report_table', 'o3'), ('onedrive', 'b', 'g3', 'page_html', 'p3');
       INSERT INTO notion_saves VALUES ('b', 'r2', 'report', 'n2', 1), ('b', 'r3', 'report', 'n3', 1);
-      INSERT INTO cli_artifact_saves VALUES ('feishu', 'me', 'b/r2', 'markdown', 'x2', 1), ('feishu', 'me', 'b/r3', 'markdown', 'x3', 1);`);
+      INSERT INTO cli_artifact_saves VALUES ('feishu', 'me', 'b/r2', 'markdown', 'x2', NULL, 1), ('feishu', 'me', 'b/r3', 'markdown', 'x3', NULL, 1);`);
     const logged: unknown[][] = [];
     const log = console.error;
     console.error = (...line: unknown[]) => { logged.push(line); };
     try {
-      migrateHostStore(file, NEW_SCHEMA, convertStoreRows);
+      migrateHostStore(file, NEW_SCHEMA, 17);
     } finally {
       console.error = log;
     }
@@ -381,7 +489,7 @@ describe('migrateHostStore', () => {
       expect(restores('r2', 'report', JSON.parse((migrated.prepare('SELECT record FROM reports').get() as { record: string }).record))).toBe(true);
       expect(migrated.prepare('SELECT item_id FROM artifact_saves ORDER BY item_id').all()).toEqual([{ item_id: 'f2' }, { item_id: 'p3' }]);
       expect(migrated.prepare('SELECT page_id FROM notion_saves').all()).toEqual([{ page_id: 'n2' }]);
-      expect(migrated.prepare('SELECT remote_id FROM cli_artifact_saves').all()).toEqual([{ remote_id: 'x2' }]);
+      expect(migrated.prepare('SELECT remote_id FROM connector_deliveries').all()).toEqual([{ remote_id: 'x2' }]);
       expect(migrated.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally {
       migrated.close();
@@ -398,7 +506,7 @@ describe('migrateHostStore', () => {
     const log = console.error;
     console.error = (...line: unknown[]) => { logged.push(line); };
     try {
-      migrateHostStore(file, NEW_SCHEMA, convertStoreRows);
+      migrateHostStore(file, NEW_SCHEMA, 17);
     } finally {
       console.error = log;
     }
@@ -407,7 +515,7 @@ describe('migrateHostStore', () => {
     const migrated = new DatabaseSync(file, { readOnly: true });
     try {
       expect(migrated.prepare('SELECT count(*) AS n FROM reports').get()).toEqual({ n: 0 });
-      expect(migrated.prepare(`SELECT value FROM meta WHERE key = 'schema'`).get()).toEqual({ value: 18 });
+      expect(migrated.prepare(`SELECT value FROM meta WHERE key = 'schema'`).get()).toEqual({ value: 19 });
     } finally {
       migrated.close();
     }
@@ -423,12 +531,12 @@ describe('migrateHostStore', () => {
       return create(config, ...args);
     });
     try {
-      expect(() => migrateHostStore(file, NEW_SCHEMA, convertStoreRows)).toThrow('unexpected admission failure');
+      expect(() => migrateHostStore(file, NEW_SCHEMA, 17)).toThrow('unexpected admission failure');
     } finally {
       spy.mockRestore();
     }
     expect([digest(file), digest(`${file}-wal`)]).toEqual(before);
-    expect(existsSync(`${file}.schema-18`)).toBe(false);
+    expect(existsSync(`${file}.schema-19`)).toBe(false);
     expect(existsSync(`${file}.schema17`)).toBe(false);
   });
 
@@ -439,12 +547,12 @@ describe('migrateHostStore', () => {
       reader.exec('BEGIN');
       reader.prepare('SELECT count(*) FROM widgets').get();
       const wal = digest(`${file}-wal`);
-      expect(refusal(() => migrateHostStore(file, NEW_SCHEMA, convertStoreRows))).toBe('checkpoint_busy');
+      expect(refusal(() => migrateHostStore(file, NEW_SCHEMA, 17))).toBe('checkpoint_busy');
       expect(digest(`${file}-wal`)).toBe(wal);
     } finally {
       reader.close();
     }
-    expect(existsSync(`${file}.schema-18`)).toBe(false);
+    expect(existsSync(`${file}.schema-19`)).toBe(false);
     expect(existsSync(`${file}.schema17`)).toBe(false);
     const store = new DatabaseSync(file, { readOnly: true });
     try {
@@ -458,9 +566,9 @@ describe('migrateHostStore', () => {
   it('refuses a row that is not a schema-17 row and leaves the store and its WAL byte-identical', () => {
     const file = store17([[1, 'not json']]);
     const before = [digest(file), digest(`${file}-wal`)];
-    expect(() => migrateHostStore(file, NEW_SCHEMA, convertStoreRows)).toThrow(StoreMigrationRefused);
+    expect(() => migrateHostStore(file, NEW_SCHEMA, 17)).toThrow(StoreMigrationRefused);
     expect([digest(file), digest(`${file}-wal`)]).toEqual(before);
-    expect(existsSync(`${file}.schema-18`)).toBe(false);
+    expect(existsSync(`${file}.schema-19`)).toBe(false);
     expect(existsSync(`${file}.schema17`)).toBe(false);
   });
 });

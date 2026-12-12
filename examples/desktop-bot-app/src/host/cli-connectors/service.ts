@@ -6,20 +6,11 @@ import {
   type CliAuthProgress, type CliConnectionState, type CliConnectorView, type CliLoginMode, type CliSaveParams,
 } from '../../bridge/domains/cli-connectors.ts';
 import { trackCliWrite, type managedCli } from './cli.ts';
-import { SignInExpiredError, type Account, type CliStatus, type ConnectorCli, type SavedRemote } from './vendors.ts';
-
-export interface StoredCliArtifact extends SavedRemote {
-  readonly rev: number;
-}
+import { SignInExpiredError, saved, type Account, type CliStatus, type ConnectorCli } from './vendors.ts';
+import type { DeliveryOutbox, Receipt } from '../store/deliveries.ts';
+import type { CliConnectorTraits } from './traits.ts';
 
 type SaveTarget = Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>;
-
-export interface ArtifactSaves {
-  get(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifact | { pending: true; rev: number } | undefined;
-  reserve(account: string, artifact: SaveTarget, pendingRev?: number): boolean;
-  release(account: string, artifact: SaveTarget): boolean;
-  put(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>, remote: StoredCliArtifact): void;
-}
 
 export class CliSavePendingError extends Error {
   constructor() { super(CLI_CONNECTOR_SAVE_PENDING); }
@@ -50,14 +41,15 @@ export class CliConnectorService {
   #auth: CliAuthProgress | undefined;
   #login: { abort: AbortController; done: Promise<void> } | undefined;
   // One review per connector. Never persist it, pass it to the vendor or accept it from the automatic queue.
-  #review: (SaveTarget & { account: string; pendingRev: number; confirmationId: string; expires: number }) | undefined;
+  #review: (SaveTarget & { account: string; attempt: string; confirmationId: string; expires: number }) | undefined;
   #operations: Promise<unknown> = Promise.resolve();
   #closing = new AbortController();
 
   constructor(
     private readonly cli: ReturnType<typeof managedCli>,
     private readonly vendor: ConnectorCli,
-    private readonly artifacts: ArtifactSaves,
+    readonly traits: CliConnectorTraits,
+    private readonly deliveries: DeliveryOutbox,
     private readonly scratchRoot: string,
     private readonly emit: (event: CliAuthProgress) => void,
     private readonly shutdown?: AbortSignal,
@@ -195,18 +187,28 @@ export class CliConnectorService {
     });
   }
 
-  #receipt(account: string, input: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifact | undefined {
-    const receipt = this.artifacts.get(account, input);
-    if (receipt && 'pending' in receipt) throw new CliSavePendingError();
-    return receipt;
-  }
-
-  saved(input: Pick<CliSaveParams, 'artifactId' | 'format'>): Promise<StoredCliArtifact | undefined> {
+  saved(input: Pick<CliSaveParams, 'artifactId' | 'format'>): Promise<Receipt | undefined> {
     return this.#queue(async () => {
       if (this.#login) return undefined;
-      const status = await this.#status(this.#signal(STATUS_TIMEOUT));
+      const signal = this.#signal(STATUS_TIMEOUT);
+      const status = await this.#status(signal);
       this.#observe(status);
-      return status.state === 'connected' ? this.#receipt(status.account.key, input) : undefined;
+      if (status.state !== 'connected') return undefined;
+      const { account } = status;
+      const row = this.deliveries.get(this.traits.id, account.key, input);
+      if (!row || !('state' in row)) return row;
+      if (row.state === 'uncertain' && this.vendor.reconcile && !row.attempt.startsWith('legacy-')) {
+        try {
+          const found = await this.vendor.reconcile(this.cli.run, account, {
+            artifactId: input.artifactId, format: input.format, rev: row.rev, attempt: row.attempt,
+          }, signal);
+          if (found && (await this.#account(signal)).key === account.key) {
+            const remote = saved(found.id, found.url);
+            if (this.deliveries.commit(row.attempt, remote)) return { ...remote, rev: row.rev };
+          }
+        } catch { /* Missing evidence, account change or a failed local commit leaves the attempt paused. */ }
+      }
+      throw new CliSavePendingError();
     });
   }
 
@@ -214,16 +216,17 @@ export class CliConnectorService {
     return this.#queue(async () => {
       this.#review = undefined;
       const account = await this.#account(this.#signal(STATUS_TIMEOUT));
-      const receipt = this.artifacts.get(account.key, target);
-      if (!receipt || !('pending' in receipt) || target.rev < receipt.rev) throw new Error('No matching pending save.');
+      const receipt = this.deliveries.get(this.traits.id, account.key, target);
+      if (!receipt || !('state' in receipt) || receipt.state !== 'uncertain' || target.rev < receipt.rev) throw new Error('No matching pending save.');
       const confirmationId = randomUUID();
-      this.#review = { ...target, account: account.key, pendingRev: receipt.rev, confirmationId, expires: Date.now() + 300_000 };
+      this.#review = { ...target, account: account.key, attempt: receipt.attempt, confirmationId, expires: Date.now() + 300_000 };
       return { confirmationId };
     });
   }
 
-  save(input: CliSaveParams, automatic?: AutomaticCliSave, confirmedAbsent?: string): Promise<StoredCliArtifact> {
+  save(input: CliSaveParams, automatic?: AutomaticCliSave, confirmedAbsent?: string): Promise<Receipt> {
     return this.#queue(async () => {
+      if (!this.traits.artifactSink.formats.includes(input.format)) throw new Error('Unsupported artifact format.');
       const signal = this.#signal(OPERATION_TIMEOUT);
       const account = await this.#account(signal);
       if (automatic && account.key !== automatic.account) throw new CliAutoSaveSkipped('The connected account changed.');
@@ -234,12 +237,13 @@ export class CliConnectorService {
           || review.account !== account.key || review.artifactId !== input.artifactId
           || review.format !== input.format || review.rev !== input.rev) throw new Error('Review the pending save again.');
       }
-      const existing = review ? undefined : this.#receipt(account.key, input);
+      const existing = review ? undefined : this.deliveries.get(this.traits.id, account.key, input);
+      if (existing && 'state' in existing) throw new CliSavePendingError();
       if (automatic && existing && existing.rev >= input.rev) return existing;
       await mkdir(this.scratchRoot, { recursive: true, mode: 0o700 });
       const cwd = await mkdtemp(path.join(this.scratchRoot, 'artifact-'));
       const write = trackCliWrite(this.cli.run);
-      let reserved = false;
+      let attempt: string | undefined;
       try {
         const file = `artifact.${input.format}`;
         if (input.format !== 'markdown') {
@@ -247,28 +251,32 @@ export class CliConnectorService {
         }
         signal.throwIfAborted();
         if (automatic && !automatic.enabled()) throw new CliAutoSaveSkipped('The Bot connector is off.');
-        // Commit before launching the first write. A timeout, crash or lost local commit cannot prove
-        // a create failed. An earlier confirmed ID instead targets an overwrite on both providers.
+        // Persist dispatch before invoking a vendor. Only a proven non-launch permits release.
         if (!existing) {
-          reserved = this.artifacts.reserve(account.key, input, review?.pendingRev);
-          if (!reserved) throw new CliSavePendingError();
+          attempt = this.deliveries.prepare(this.traits.id, account.key, input, review?.attempt);
+          if (!attempt || !this.deliveries.dispatch(attempt)) throw new CliSavePendingError();
         }
         const remote = input.format === 'markdown'
-          ? await this.vendor.document(write.run, account, input, existing, cwd, signal)
-          : await this.vendor.upload(write.run, account, file, `${input.title}.${input.format}`, existing, cwd, signal);
-        const stored: StoredCliArtifact = { ...remote, rev: input.rev };
-        this.artifacts.put(account.key, input, stored);
+          ? await this.vendor.document(write.run, account, input, existing, cwd, signal, attempt)
+          : await this.vendor.upload(write.run, account, file, `${input.title}.${input.format}`, existing, cwd, signal, attempt);
+        const stored = { ...remote, rev: input.rev };
+        const committed = existing
+          ? this.deliveries.overwrite(this.traits.id, account.key, input, existing, stored)
+          : this.deliveries.commit(attempt!, stored);
+        if (!committed) throw new CliSavePendingError();
         return stored;
       } catch (error) {
+        if (!attempt) throw error;
         const launchFailure = write.launchFailure(error);
-        if (reserved && launchFailure) {
+        if (launchFailure) {
           let released = false;
-          try { released = this.artifacts.release(account.key, input); }
+          try { released = this.deliveries.release(attempt); }
           catch { /* The reservation may still be present. Do not recommend retrying. */ }
           if (released) throw launchFailure === 'missing' ? new CliMissingError() : new CliLaunchError();
         }
-        if (reserved) throw new CliSavePendingError();
-        throw error;
+        try { this.deliveries.uncertain(attempt); }
+        catch { /* The durable in-flight record is also blocked. Recover it on restart. */ }
+        throw new CliSavePendingError();
       } finally {
         await rm(cwd, { recursive: true, force: true });
       }
@@ -278,6 +286,7 @@ export class CliConnectorService {
   sendToSelf(text: string): Promise<null> {
     return this.#queue(async () => {
       const signal = this.#signal(STATUS_TIMEOUT);
+      if (this.traits.notifier.target !== 'self') throw new Error('Unsupported notification target.');
       await this.vendor.send(this.cli.run, await this.#account(signal), text, signal);
       return null;
     });

@@ -9,12 +9,22 @@ import { createReportAutoSave } from '../connectors/auto-save.ts';
 import { HostStore } from '../store/store.ts';
 import * as cli from './cli.ts';
 import { createCliConnectorDomain, createCliConnectors } from './domain.ts';
+import * as vendors from './vendors.ts';
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
   vi.restoreAllMocks();
 });
+
+// Neither shipping CLI can verify an exact attempt. Only these tests opt into a simulated read-back.
+function withReadBack(id: CliConnectorId) {
+  const name = id === 'feishu' ? 'feishuCli' : 'dingtalkCli';
+  const reconcile = vi.fn<NonNullable<vendors.ConnectorCli['reconcile']>>();
+  const vendor = { ...vendors[name], document: vi.fn(vendors[name].document), reconcile };
+  vi.spyOn(vendors, name, 'get').mockReturnValue(vendor);
+  return vendor;
+}
 
 async function fixture(id: CliConnectorId) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'byok-recovery-'));
@@ -67,11 +77,13 @@ async function fixture(id: CliConnectorId) {
     const bump = (key: string) => store.updateReport('bot', key, r => ({
       ok: true, value: { spec: r.spec, requests: r.requests, record: { ...r.record, rev: r.record.rev + 1 } },
     }));
-    // Simulate a stop after the first-create reservation but before the CLI creates anything.
+    // Dispatch started, but the Host never learned the outcome.
     const reserve = async (ref: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>, connector = id) => {
       const account = (await cliConnectors[connector].connectedAccount())!;
-      expect(store.reserveCliArtifactSave(connector, account, ref)).toBe(true);
-      return account;
+      const attempt = store.deliveries.prepare(connector, account, ref)!;
+      expect(store.deliveries.dispatch(attempt)).toBe(true);
+      store.deliveries.uncertain(attempt);
+      return { account, attempt };
     };
     return { store, auto, bump, close, reserve, service: cliConnectors[id], handlers: domain.handlers, prepare: domain.handlers[`${id}.prepareRetry`],
       save: domain.handlers[`${id}.save`], saved: domain.handlers[`${id}.saved`] };
@@ -137,11 +149,93 @@ describe.each(CLI_CONNECTORS)('%s write recovery (ADR-0087)', id => {
     expect(f.remote.writes).toEqual(['A-1', 'B-2']);
   });
 
+  it.each(['before initial dispatch', 'after initial dispatch', 'before reviewed dispatch'])('recovers a stop %s', async when => {
+    const { reconcile } = withReadBack(id);
+    const f = await fixture(id);
+    const account = (await f.service.connectedAccount())!;
+    const target = { ...f.ref, rev: 1 };
+    const prior = when === 'before reviewed dispatch' ? (await f.reserve(target)).attempt : undefined;
+    const attempt = f.store.deliveries.prepare(id, account, target, prior)!;
+    expect(attempt).toBeTruthy();
+    if (when === 'after initial dispatch') expect(f.store.deliveries.dispatch(attempt)).toBe(true);
+    await expect(f.saved(f.ref)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+    await expect(f.prepare(target)).rejects.toThrow();
+    expect(reconcile).not.toHaveBeenCalled();
+    f.store.setBotConnector('bot', id, true);
+    const next = await f.restart();
+    await next.auto();
+    expect(reconcile).not.toHaveBeenCalled();
+    if (when === 'before initial dispatch') {
+      expect(await next.saved(f.ref)).toEqual({ rev: 1, url: 'https://example.com/A-1' });
+      expect(f.remote.writes).toEqual(['A-1']);
+      expect(reconcile).not.toHaveBeenCalled();
+    } else {
+      await expect(next.saved(f.ref)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+      expect(reconcile).toHaveBeenCalledWith(expect.any(Function), expect.objectContaining({ key: account }),
+        { ...f.ref, rev: 1, attempt }, expect.any(AbortSignal));
+      expect(f.remote.writes).toEqual([]);
+    }
+  });
+
+  it.each(['account', 'attempt'])('discards a late read-back if the %s changes during the lookup', async change => {
+    const { reconcile } = withReadBack(id);
+    const f = await fixture(id);
+    const target = { ...f.ref, rev: 1 };
+    const { account, attempt } = await f.reserve(target);
+    let replacement: string | undefined;
+    reconcile.mockImplementationOnce(async () => {
+      if (change === 'account') f.remote.user = 'B';
+      else replacement = f.store.deliveries.prepare(id, account, target, attempt);
+      return { id: 'old', url: 'https://example.com/old' };
+    });
+    await expect(f.saved(f.ref)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+    expect(reconcile).toHaveBeenCalledOnce();
+    expect(f.store.deliveries.get(id, account, f.ref)).toEqual(change === 'account'
+      ? { state: 'uncertain', rev: 1, attempt } : { state: 'preparing', rev: 1, attempt: replacement });
+    expect(f.remote.writes).toEqual([]);
+  });
+
+  it('recovers a lost reply only from the original account and exact attempt, with no second write', async () => {
+    const { document, reconcile } = withReadBack(id);
+    const f = await fixture(id);
+    const account = (await f.service.connectedAccount())!;
+    f.remote.loseReply = true;
+    await expect(f.save(f.input)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+    const pending = f.store.deliveries.get(id, account, f.ref);
+    if (!pending || !('state' in pending) || pending.state !== 'uncertain') throw new Error('Expected an uncertain delivery');
+    expect(document.mock.calls[0]![6]).toBe(pending.attempt);
+    const next = await f.restart();
+    f.remote.user = 'B';
+    expect(await next.saved(f.ref)).toBeNull();
+    expect(reconcile).not.toHaveBeenCalled();
+    f.remote.user = 'A';
+    next.store.setBotConnector('bot', id, true);
+    reconcile.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('Provider read failed'));
+    for (let i = 0; i < 2; i++) {
+      await expect(next.saved(f.ref)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+      await expect(next.save(f.input)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+      await next.auto();
+      expect(next.store.deliveries.get(id, account, f.ref)).toEqual(pending);
+    }
+    reconcile.mockResolvedValueOnce({ id: 'A-1', url: 'https://example.com/A-1' });
+    const receipt = { rev: 1, url: 'https://example.com/A-1' };
+    expect(await next.saved(f.ref)).toEqual(receipt);
+    const reopened = await f.restart();
+    expect(await reopened.saved(f.ref)).toEqual(receipt);
+    await reopened.auto();
+    expect(reconcile).toHaveBeenCalledTimes(3);
+    for (const [, owner, target] of reconcile.mock.calls) {
+      expect(owner.key).toBe(account);
+      expect(target).toEqual({ ...f.ref, rev: 1, attempt: pending.attempt });
+    }
+    expect(f.remote.writes).toEqual(['A-1']);
+  });
+
   it('allows one owner-confirmed retry of a pending create, never an automatic replay', async () => {
     const f = await fixture(id);
     const ref = { ...f.ref, rev: 1 };
     await expect(f.prepare(ref)).rejects.toThrow();
-    const account = await f.reserve(ref);
+    const { account } = await f.reserve(ref);
     f.store.setBotConnector('bot', id, true);
     const owner = await f.confirmed();
     await expect(f.service.save(f.input, { account, enabled: () => true }, owner.confirmedAbsent)).rejects.toThrow();
@@ -157,16 +251,19 @@ describe.each(CLI_CONNECTORS)('%s write recovery (ADR-0087)', id => {
     expect(f.remote.writes).toEqual(['A-1']);
   });
 
-  it('does not replace a pending revision advanced or resolved by another writer during review', async () => {
+  it.each([1, 2])('refuses a stale confirmation after a new attempt at revision %i', async rev => {
     const f = await fixture(id);
-    const account = await f.reserve({ ...f.ref, rev: 1 });
-    const stale = await f.confirmed(2);
-    expect(f.store.reserveCliArtifactSave(id, account, { ...f.ref, rev: 2 }, 1)).toBe(true);
+    const { account, attempt } = await f.reserve({ ...f.ref, rev: 1 });
+    const stale = await f.confirmed(rev);
+    const replacement = f.store.deliveries.prepare(id, account, { ...f.ref, rev }, attempt)!;
+    expect(replacement).not.toBe(attempt);
+    expect(f.store.deliveries.dispatch(replacement)).toBe(true);
+    f.store.deliveries.uncertain(replacement);
     await expect(f.save(stale)).rejects.toThrow();
-    const resolved = await f.confirmed(2);
-    f.store.putCliArtifactSave(id, account, f.ref, { id: 'existing', rev: 2, url: 'https://example.com/existing' });
+    const resolved = await f.confirmed(rev);
+    expect(f.store.deliveries.commit(replacement, { id: 'existing', url: 'https://example.com/existing' })).toBe(true);
     await expect(f.save(resolved)).rejects.toThrow();
-    expect(await f.saved(f.ref)).toEqual({ rev: 2, url: 'https://example.com/existing' });
+    expect(await f.saved(f.ref)).toEqual({ rev, url: 'https://example.com/existing' });
     expect(f.remote.writes).toEqual([]);
   });
 
@@ -238,7 +335,7 @@ describe.each(CLI_CONNECTORS)('%s write recovery (ADR-0087)', id => {
   it('withholds a second file upload when the local receipt commit failed', async () => {
     const f = await fixture(id);
     const input = { ...f.input, format: 'html' as const, content: '<p>Summary</p>' };
-    vi.spyOn(f.store, 'putCliArtifactSave').mockImplementationOnce(() => { throw new Error('Disk full'); });
+    vi.spyOn(f.store.deliveries, 'commit').mockImplementationOnce(() => { throw new Error('Disk full'); });
     await expect(f.save(input)).rejects.toMatchObject({ code: 'method_failed' });
     expect(f.remote.writes).toEqual(['A-1']);
     const next = await f.restart();

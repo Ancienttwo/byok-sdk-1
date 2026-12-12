@@ -109,8 +109,8 @@ async function fixture(id: CliConnectorId) {
   const events: HostBridgeEvent[] = [];
   const store = HostStore.open(':memory:');
   cleanups.push(async () => store.close());
-  const reserve = vi.spyOn(store, 'reserveCliArtifactSave');
-  const release = vi.spyOn(store, 'releaseCliArtifactSave');
+  const reserve = vi.spyOn(store.deliveries, 'prepare');
+  const release = vi.spyOn(store.deliveries, 'release');
   const cliConnectors = createCliConnectors(root, store, event => events.push(event));
   const domain = await createCliConnectorDomain({ cliConnectors });
   cleanups.push(() => domain.close!());
@@ -283,7 +283,7 @@ describe.skipIf(process.platform === 'win32')('official CLI connectors', () => {
         return document(...args);
       });
     } else {
-      vi.spyOn(f.store, 'putCliArtifactSave').mockImplementationOnce(() => {
+      vi.spyOn(f.store.deliveries, 'commit').mockImplementationOnce(() => {
         throw Object.assign(new Error('private local file'), { code: 'ENOENT', syscall: 'spawn' });
       });
     }

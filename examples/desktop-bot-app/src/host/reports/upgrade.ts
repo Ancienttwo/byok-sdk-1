@@ -4,7 +4,7 @@ import { isPlainObject } from '../../widgets/spec.ts';
 import { FINANCE_CATALOG_ID, STANDARD_CATALOG_ID } from '../genui/catalogs.ts';
 
 /**
- * A report block whose stored snapshot fin-ui no longer reads (store migration to schema 18) stays in its report as the
+ * A report block whose stored snapshot fin-ui no longer reads (conversion of schema-17 rows) stays in its report as the
  * standard `UpgradeRequired`, with no binding. Its spec keeps the data block, so the migration and every later patch
  * draw the spec the same way and then put these mounts back over it.
  */

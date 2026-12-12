@@ -14,6 +14,19 @@ function store() {
   s.saveBot({ id: 'b', name: 'B', role: 'Codes', persona: 'Short.', model: 'pi' }, () => {});
   return s;
 }
+
+function commit(s: HostStore, connector: string, account: string, ref: Pick<CliSaveParams, 'artifactId' | 'format'>,
+  remote: { id: string; url: string; rev: number }) {
+  const previous = s.deliveries.get(connector, account, ref);
+  if (previous && 'id' in previous) {
+    expect(s.deliveries.overwrite(connector, account, ref, previous, remote)).toBe(true);
+    return;
+  }
+  const attempt = s.deliveries.prepare(connector, account, { ...ref, rev: remote.rev })!;
+  expect(s.deliveries.dispatch(attempt)).toBe(true);
+  expect(s.deliveries.commit(attempt, remote)).toBe(true);
+}
+
 const cloudflare = (connection: WatchConnectionView['state'], watches = 0) => ({ id: 'cloudflare', connection, watches } as const);
 
 describe('Bot connector switches (ADR-059 D14)', () => {
@@ -83,10 +96,10 @@ describe('Bot connector switches (ADR-059 D14)', () => {
     ] });
     const artifact = { artifactId: 'r1', format: 'markdown' } as const;
     const remote = { id: 'document', url: 'https://example.com/doc', rev: 1 };
-    s.putCliArtifactSave('feishu', 'account-1', artifact, remote);
-    expect(s.cliArtifactSave('feishu', 'account-1', artifact)).toEqual(remote);
-    expect(s.cliArtifactSave('feishu', 'account-2', artifact)).toBeUndefined();
-    expect(s.cliArtifactSave('dingtalk', 'account-1', artifact)).toBeUndefined();
+    commit(s, 'feishu', 'account-1', artifact, remote);
+    expect(s.deliveries.get('feishu', 'account-1', artifact)).toEqual(remote);
+    expect(s.deliveries.get('feishu', 'account-2', artifact)).toBeUndefined();
+    expect(s.deliveries.get('dingtalk', 'account-1', artifact)).toBeUndefined();
     s.close();
   });
 
@@ -141,14 +154,14 @@ describe('Notion and CLI report auto-save (ADR-0087)', () => {
           connectedAccount: async () => feishuAccount,
           save: async input => {
             cliSaves.feishu.push(input);
-            s.putCliArtifactSave('feishu', feishuAccount!, input, { id: 'doc-1', url: 'https://acme.feishu.cn/docx/1', rev: input.rev ?? 1 });
+            commit(s, 'feishu', feishuAccount!, input, { id: 'doc-1', url: 'https://acme.feishu.cn/docx/1', rev: input.rev ?? 1 });
           },
         },
         dingtalk: {
           connectedAccount: async () => dingtalkAccount,
           save: async input => {
             cliSaves.dingtalk.push(input);
-            s.putCliArtifactSave('dingtalk', dingtalkAccount!, input, { id: 'node-1', url: 'https://alidocs.dingtalk.com/i/nodes/1', rev: input.rev ?? 1 });
+            commit(s, 'dingtalk', dingtalkAccount!, input, { id: 'node-1', url: 'https://alidocs.dingtalk.com/i/nodes/1', rev: input.rev ?? 1 });
           },
         },
       },
@@ -176,7 +189,7 @@ describe('Notion and CLI report auto-save (ADR-0087)', () => {
       content: '## Highlights\n\nRevenue grew.',
       rev: 1,
     }]);
-    expect(s.cliArtifactSave('feishu', 'feishu-acct', { artifactId: 'a/r1', format: 'markdown' })).toMatchObject({ id: 'doc-1', rev: 1 });
+    expect(s.deliveries.get('feishu', 'feishu-acct', { artifactId: 'a/r1', format: 'markdown' })).toMatchObject({ id: 'doc-1', rev: 1 });
     expect(cliSaves.dingtalk).toEqual([]);
 
     // Re-triggering at the same rev saves nothing again.
@@ -256,7 +269,7 @@ describe('Notion and CLI report auto-save (ADR-0087)', () => {
               releaseFirstFeishu?.();
               await new Promise<void>(resolve => { continueFirstFeishu = resolve; });
             }
-            s.putCliArtifactSave('feishu', 'acct-1', input, { id: input.artifactId, url: 'https://acme.feishu.cn/d', rev: input.rev ?? 1 });
+            commit(s, 'feishu', 'acct-1', input, { id: input.artifactId, url: 'https://acme.feishu.cn/d', rev: input.rev ?? 1 });
           },
         },
         dingtalk: {

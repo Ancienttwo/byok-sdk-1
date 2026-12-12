@@ -77,7 +77,7 @@ export const POLICIES: Readonly<Record<Presentation, PresentationPolicy>> = {
   }),
   report: createPresentationPolicy('report', {
     // A block whose stored snapshot fin-ui no longer accepts stays in its report as the standard `UpgradeRequired`
-    // (store migration to schema 18); the report translator itself never writes one.
+    // (conversion of schema-17 rows); the report translator itself never writes one.
     reportRoles: { layout: new Set([...DEFAULT_LAYOUT_COMPONENTS, 'UpgradeRequired']) },
     limits: {
       maxHostBoundBlocks: REPORT_LIMITS.maxBlocks,
