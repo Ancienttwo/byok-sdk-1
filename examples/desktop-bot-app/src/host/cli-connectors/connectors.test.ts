@@ -233,7 +233,7 @@ describe.skipIf(process.platform === 'win32')('official CLI connectors', () => {
     // Status succeeds but the executable disappears before execFile launches the write.
     await f.mark('remove-after-status');
     await expect(h[`${id}.save`](input)).rejects.toMatchObject({
-      code: 'method_failed', message: 'The connector CLI could not start. Ask the owner to check the installation and try again.',
+      code: 'method_failed', message: CLI_CONNECTOR_MISSING,
     });
     expect(f.release).toHaveReturnedWith(true);
     await f.removeFlag('remove-after-status');

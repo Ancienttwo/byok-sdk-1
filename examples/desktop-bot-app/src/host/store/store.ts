@@ -1844,7 +1844,15 @@ export class HostStore {
    * unresolved attempt, never a receipt. Its revision is the attempted one. No restart, revision change
    * or account reconnect can safely tell whether the original create succeeded.
    */
-  reserveCliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>): boolean {
+  reserveCliArtifactSave(
+    connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>, pendingRev?: number,
+  ): boolean {
+    // A reviewed retry keeps the reservation in place. A stop here must never re-enable automatic creation.
+    if (pendingRev !== undefined) {
+      return this.db.prepare(`UPDATE cli_artifact_saves SET rev = ? WHERE connector = ? AND account = ? AND artifact_id = ?
+        AND format = ? AND remote_id = '' AND url IS NULL AND rev = ?`)
+        .run(artifact.rev, connector, account, artifact.artifactId, artifact.format, pendingRev).changes === 1;
+    }
     return this.db.prepare(`INSERT INTO cli_artifact_saves (connector, account, artifact_id, format, remote_id, url, rev)
       VALUES (?, ?, ?, ?, '', NULL, ?) ON CONFLICT (connector, account, artifact_id, format) DO NOTHING`)
       .run(connector, account, artifact.artifactId, artifact.format, artifact.rev).changes === 1;
@@ -1857,11 +1865,11 @@ export class HostStore {
       .run(connector, account, artifact.artifactId, artifact.format, artifact.rev).changes === 1;
   }
 
-  /** undefined: never attempted. null: outcome unknown. Only a confirmed receipt carries an ID. */
-  cliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifactSave | null | undefined {
+  /** A pending revision records an attempted create. Only a confirmed receipt carries an ID. */
+  cliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifactSave | { pending: true; rev: number } | undefined {
     const row = this.db.prepare(`SELECT remote_id AS id, url, rev FROM cli_artifact_saves WHERE connector = ? AND account = ? AND artifact_id = ? AND format = ?`)
       .get(connector, account, artifact.artifactId, artifact.format) as unknown as StoredCliArtifactSave | undefined;
-    return row?.id === '' ? null : row;
+    return row?.id === '' ? { pending: true, rev: row.rev } : row;
   }
 
   putCliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>, remote: StoredCliArtifactSave): void {

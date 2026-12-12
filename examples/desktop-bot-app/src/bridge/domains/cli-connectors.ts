@@ -49,7 +49,9 @@ interface CliConnectorCalls {
   connect: { params: { mode?: CliLoginMode } | undefined; result: CliConnectorView };
   cancel: { params: undefined; result: CliConnectorView };
   disconnect: { params: undefined; result: CliConnectorView };
-  save: { params: CliSaveParams; result: CliSavedArtifact };
+  /** A device owner can review a pending create. Preparing never changes the reservation. */
+  prepareRetry: { params: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>; result: { confirmationId: string } };
+  save: { params: CliSaveParams & { confirmedAbsent?: string }; result: CliSavedArtifact };
   saved: { params: Pick<CliSaveParams, 'artifactId' | 'format'>; result: CliSavedArtifact | null };
   sendToSelf: { params: { text: string }; result: null };
 }
@@ -59,7 +61,7 @@ export type CliConnectorMethods<Id extends CliConnectorId = CliConnectorId> = {
 };
 
 const domain = <Id extends CliConnectorId>(id: Id) => ({
-  renderer: [`${id}.view`, `${id}.connect`, `${id}.cancel`, `${id}.disconnect`, `${id}.save`, `${id}.saved`, `${id}.sendToSelf`],
+  renderer: [`${id}.view`, `${id}.connect`, `${id}.cancel`, `${id}.disconnect`, `${id}.prepareRetry`, `${id}.save`, `${id}.saved`, `${id}.sendToSelf`],
   main: [],
   shellToHost: [],
 } as const);

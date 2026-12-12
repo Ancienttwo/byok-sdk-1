@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CLI_CONNECTORS, type CliConnectorId } from '../../bridge/domains/cli-connectors.ts';
+import { CLI_CONNECTORS, CLI_CONNECTOR_SAVE_PENDING, type CliConnectorId, type CliSaveParams } from '../../bridge/domains/cli-connectors.ts';
 import { seedReport } from '../../test/report-store.test-support.ts';
 import { reportMarkdown } from '../../widgets/report-markdown.ts';
 import { createReportAutoSave } from '../connectors/auto-save.ts';
@@ -27,11 +27,11 @@ async function fixture(id: CliConnectorId) {
     present: async () => true,
     provision: async () => { throw new Error('Unexpected install'); },
     run: async args => {
-      if (connector !== id) throw new Error('Unexpected connector');
-      const feishu = id === 'feishu';
+      // Deliberately give both vendors the same account key to isolate connector scoping.
+      const feishu = connector === 'feishu';
       if (args[0] === 'auth' && args[1] === 'status') return reply(feishu
         ? { appId: 'app', identities: { user: { available: !remote.revoked, status: remote.revoked ? 'missing' : 'ready', openId: remote.user } } }
-        : { success: true, authenticated: !remote.revoked, corp_id: 'corp', user_id: remote.user });
+        : { success: true, authenticated: !remote.revoked, corp_id: 'app', user_id: remote.user });
       if (args[0] === 'profile' && args[1] === 'list') return reply({ success: true, profiles: [{ isCurrent: true, status: 'revoked' }] });
       const upload = args[0] === 'drive' && args[1] === '+upload';
       if (!upload && args[0] !== (feishu ? 'docs' : 'doc')) throw new Error('Unexpected command');
@@ -67,7 +67,14 @@ async function fixture(id: CliConnectorId) {
     const bump = (key: string) => store.updateReport('bot', key, r => ({
       ok: true, value: { spec: r.spec, requests: r.requests, record: { ...r.record, rev: r.record.rev + 1 } },
     }));
-    return { store, auto, bump, close, save: domain.handlers[`${id}.save`], saved: domain.handlers[`${id}.saved`] };
+    // Simulate a stop after the first-create reservation but before the CLI creates anything.
+    const reserve = async (ref: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>, connector = id) => {
+      const account = (await cliConnectors[connector].connectedAccount())!;
+      expect(store.reserveCliArtifactSave(connector, account, ref)).toBe(true);
+      return account;
+    };
+    return { store, auto, bump, close, reserve, service: cliConnectors[id], handlers: domain.handlers, prepare: domain.handlers[`${id}.prepareRetry`],
+      save: domain.handlers[`${id}.save`], saved: domain.handlers[`${id}.saved`] };
   }
   let host = await open();
   cleanups.push(() => host.close());
@@ -78,7 +85,9 @@ async function fixture(id: CliConnectorId) {
   });
   const ref = { artifactId: `bot/${reportId}`, format: 'markdown' } as const;
   const { title, markdown } = reportMarkdown(host.store.report('bot', reportId)!);
-  return { ...host, remote, restart, ref, reportId, input: { ...ref, title, content: markdown, rev: 1 } };
+  const input = { ...ref, title, content: markdown, rev: 1 };
+  const confirmed = async (rev = 1) => ({ ...input, rev, confirmedAbsent: (await host.prepare({ ...ref, rev })).confirmationId });
+  return { ...host, remote, restart, ref, reportId, input, confirmed };
 }
 
 describe.each(CLI_CONNECTORS)('%s write recovery (ADR-0087)', id => {
@@ -126,6 +135,104 @@ describe.each(CLI_CONNECTORS)('%s write recovery (ADR-0087)', id => {
     await next.auto();
     await expect(next.save({ ...f.input, rev: 2 })).rejects.toThrow(/pending confirmation/i);
     expect(f.remote.writes).toEqual(['A-1', 'B-2']);
+  });
+
+  it('allows one owner-confirmed retry of a pending create, never an automatic replay', async () => {
+    const f = await fixture(id);
+    const ref = { ...f.ref, rev: 1 };
+    await expect(f.prepare(ref)).rejects.toThrow();
+    const account = await f.reserve(ref);
+    f.store.setBotConnector('bot', id, true);
+    const owner = await f.confirmed();
+    await expect(f.service.save(f.input, { account, enabled: () => true }, owner.confirmedAbsent)).rejects.toThrow();
+    expect(f.bump(f.reportId)).toEqual({ ok: true, rev: 2 });
+    const input = await f.confirmed(2);
+    await f.auto();
+    expect(f.remote.writes).toEqual([]);
+    await expect(f.saved(f.ref)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+    const results = await Promise.allSettled([f.save(input), f.save(input)]);
+    expect(results.map(result => result.status)).toEqual(['fulfilled', 'rejected']);
+    expect(await f.saved(f.ref)).toEqual({ rev: 2, url: 'https://example.com/A-1' });
+    await expect(f.prepare({ ...ref, rev: 2 })).rejects.toThrow();
+    expect(f.remote.writes).toEqual(['A-1']);
+  });
+
+  it('does not replace a pending revision advanced or resolved by another writer during review', async () => {
+    const f = await fixture(id);
+    const account = await f.reserve({ ...f.ref, rev: 1 });
+    const stale = await f.confirmed(2);
+    expect(f.store.reserveCliArtifactSave(id, account, { ...f.ref, rev: 2 }, 1)).toBe(true);
+    await expect(f.save(stale)).rejects.toThrow();
+    const resolved = await f.confirmed(2);
+    f.store.putCliArtifactSave(id, account, f.ref, { id: 'existing', rev: 2, url: 'https://example.com/existing' });
+    await expect(f.save(resolved)).rejects.toThrow();
+    expect(await f.saved(f.ref)).toEqual({ rev: 2, url: 'https://example.com/existing' });
+    expect(f.remote.writes).toEqual([]);
+  });
+
+  it('keeps a lost retry pending and requires fresh confirmation even at the same revision', async () => {
+    const f = await fixture(id);
+    await f.reserve({ ...f.ref, rev: 1 });
+    const retry = await f.confirmed(2);
+    f.remote.loseReply = true;
+    await expect(f.save(retry)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+    await expect(f.saved(f.ref)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+    await expect(f.save(retry)).rejects.toThrow();
+    await expect(f.prepare({ ...f.ref, rev: 1 })).rejects.toThrow();
+    expect(f.remote.writes).toEqual(['A-1']);
+    f.remote.objects.clear(); // Owner removes the destination copy before confirming absence.
+    await expect(f.save(await f.confirmed(2))).resolves.toMatchObject({ rev: 2 });
+    expect(f.remote.writes).toHaveLength(2);
+  });
+
+  it('binds confirmation to the pending connector, account, artifact, format and exact retry revision', async () => {
+    const f = await fixture(id);
+    const ref = { ...f.ref, rev: 1 };
+    const other = id === 'feishu' ? 'dingtalk' : 'feishu';
+    await f.reserve(ref);
+    await f.reserve(ref, other);
+    f.remote.user = 'B';
+    await f.reserve(ref);
+    f.remote.user = 'A';
+    await expect(f.handlers[`${other}.save`](await f.confirmed())).rejects.toThrow();
+    for (const change of [{ artifactId: 'bot/r2' }, { format: 'html' }] as const) {
+      await f.reserve({ ...ref, ...change });
+      await expect(f.save({ ...await f.confirmed(), ...change })).rejects.toThrow();
+    }
+    const revision = await f.confirmed();
+    await expect(f.save({ ...revision, rev: 2 })).rejects.toThrow();
+    await expect(f.save(revision)).rejects.toThrow();
+    const account = await f.confirmed();
+    f.remote.user = 'B';
+    await expect(f.save(account)).rejects.toThrow();
+    f.remote.user = 'A';
+    await expect(f.save(account)).rejects.toThrow();
+    const switched = await f.confirmed();
+    f.remote.user = 'B';
+    await expect(f.saved(f.ref)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+    f.remote.user = 'A';
+    await expect(f.save(switched)).rejects.toThrow();
+    expect(f.remote.writes).toEqual([]);
+  });
+
+  it('rejects unknown, superseded, expired and pre-restart confirmation IDs', async () => {
+    const f = await fixture(id);
+    const ref = { ...f.ref, rev: 1 };
+    await f.reserve(ref);
+    await expect(f.save({ ...f.input, confirmedAbsent: crypto.randomUUID() })).rejects.toThrow();
+    const old = await f.confirmed();
+    await f.prepare(ref);
+    await expect(f.save(old)).rejects.toThrow();
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const expired = await f.confirmed();
+    clock.mockReturnValue(now + 5 * 60_000);
+    await expect(f.save(expired)).rejects.toThrow();
+    const prior = await f.confirmed();
+    const next = await f.restart();
+    await expect(next.save(prior)).rejects.toThrow();
+    await expect(next.saved(f.ref)).rejects.toThrow(CLI_CONNECTOR_SAVE_PENDING);
+    expect(f.remote.writes).toEqual([]);
   });
 
   it('withholds a second file upload when the local receipt commit failed', async () => {

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -11,10 +12,12 @@ export interface StoredCliArtifact extends SavedRemote {
   readonly rev: number;
 }
 
+type SaveTarget = Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>;
+
 export interface ArtifactSaves {
-  get(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifact | null | undefined;
-  reserve(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>): boolean;
-  release(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>): boolean;
+  get(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifact | { pending: true; rev: number } | undefined;
+  reserve(account: string, artifact: SaveTarget, pendingRev?: number): boolean;
+  release(account: string, artifact: SaveTarget): boolean;
   put(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>, remote: StoredCliArtifact): void;
 }
 
@@ -46,6 +49,8 @@ export class CliConnectorService {
   #state: CliConnectionState = 'none';
   #auth: CliAuthProgress | undefined;
   #login: { abort: AbortController; done: Promise<void> } | undefined;
+  // One review per connector. Never persist it, pass it to the vendor or accept it from the automatic queue.
+  #review: (SaveTarget & { account: string; pendingRev: number; confirmationId: string; expires: number }) | undefined;
   #operations: Promise<unknown> = Promise.resolve();
   #closing = new AbortController();
 
@@ -84,6 +89,7 @@ export class CliConnectorService {
   }
 
   #observe(status: CliStatus, notify = true): void {
+    if (status.state !== 'connected' || this.#review?.account !== status.account.key) this.#review = undefined;
     const previous = this.#state;
     if (status.state !== 'none' || this.#state !== 'needs_admin') this.#state = status.state;
     if (notify && previous !== 'connected' && this.#state === 'connected') this.onConnected?.();
@@ -98,6 +104,7 @@ export class CliConnectorService {
 
   connect(mode: CliLoginMode): Promise<CliConnectorView> {
     return this.#queue(async () => {
+      this.#review = undefined;
       if (this.#login) return this.#view();
       const previous = this.#state;
       const abort = new AbortController();
@@ -160,6 +167,7 @@ export class CliConnectorService {
 
   disconnect(): Promise<CliConnectorView> {
     return this.#queue(async () => {
+      this.#review = undefined;
       this.#login?.abort.abort();
       await this.#login?.done;
       const signal = this.#signal(STATUS_TIMEOUT);
@@ -189,7 +197,7 @@ export class CliConnectorService {
 
   #receipt(account: string, input: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifact | undefined {
     const receipt = this.artifacts.get(account, input);
-    if (receipt === null) throw new CliSavePendingError();
+    if (receipt && 'pending' in receipt) throw new CliSavePendingError();
     return receipt;
   }
 
@@ -202,12 +210,31 @@ export class CliConnectorService {
     });
   }
 
-  save(input: CliSaveParams, automatic?: AutomaticCliSave): Promise<StoredCliArtifact> {
+  prepareRetry(target: SaveTarget): Promise<{ confirmationId: string }> {
+    return this.#queue(async () => {
+      this.#review = undefined;
+      const account = await this.#account(this.#signal(STATUS_TIMEOUT));
+      const receipt = this.artifacts.get(account.key, target);
+      if (!receipt || !('pending' in receipt) || target.rev < receipt.rev) throw new Error('No matching pending save.');
+      const confirmationId = randomUUID();
+      this.#review = { ...target, account: account.key, pendingRev: receipt.rev, confirmationId, expires: Date.now() + 300_000 };
+      return { confirmationId };
+    });
+  }
+
+  save(input: CliSaveParams, automatic?: AutomaticCliSave, confirmedAbsent?: string): Promise<StoredCliArtifact> {
     return this.#queue(async () => {
       const signal = this.#signal(OPERATION_TIMEOUT);
       const account = await this.#account(signal);
       if (automatic && account.key !== automatic.account) throw new CliAutoSaveSkipped('The connected account changed.');
-      const existing = this.#receipt(account.key, input);
+      const review = confirmedAbsent === undefined ? undefined : this.#review;
+      if (confirmedAbsent !== undefined) {
+        this.#review = undefined;
+        if (automatic || !review || review.confirmationId !== confirmedAbsent || review.expires <= Date.now()
+          || review.account !== account.key || review.artifactId !== input.artifactId
+          || review.format !== input.format || review.rev !== input.rev) throw new Error('Review the pending save again.');
+      }
+      const existing = review ? undefined : this.#receipt(account.key, input);
       if (automatic && existing && existing.rev >= input.rev) return existing;
       await mkdir(this.scratchRoot, { recursive: true, mode: 0o700 });
       const cwd = await mkdtemp(path.join(this.scratchRoot, 'artifact-'));
@@ -223,7 +250,7 @@ export class CliConnectorService {
         // Commit before launching the first write. A timeout, crash or lost local commit cannot prove
         // a create failed. An earlier confirmed ID instead targets an overwrite on both providers.
         if (!existing) {
-          reserved = this.artifacts.reserve(account.key, input);
+          reserved = this.artifacts.reserve(account.key, input, review?.pendingRev);
           if (!reserved) throw new CliSavePendingError();
         }
         const remote = input.format === 'markdown'
@@ -233,11 +260,12 @@ export class CliConnectorService {
         this.artifacts.put(account.key, input, stored);
         return stored;
       } catch (error) {
-        if (reserved && write.neverStarted(error)) {
+        const launchFailure = write.launchFailure(error);
+        if (reserved && launchFailure) {
           let released = false;
           try { released = this.artifacts.release(account.key, input); }
           catch { /* The reservation may still be present. Do not recommend retrying. */ }
-          if (released) throw new CliLaunchError();
+          if (released) throw launchFailure === 'missing' ? new CliMissingError() : new CliLaunchError();
         }
         if (reserved) throw new CliSavePendingError();
         throw error;

@@ -45,7 +45,10 @@ export type RunCli = (args: readonly string[], options: RunOptions) => Promise<C
 
 // Only the local process launcher can certify that no child started. Vendor status, exit codes,
 // stderr and arbitrary errors carrying an ENOENT code cannot establish that fact.
-class LaunchFailed extends Error {}
+class LaunchFailed extends Error {
+  readonly reason: 'missing' | 'unavailable';
+  constructor(reason: 'missing' | 'unavailable') { super(); this.reason = reason; }
+}
 
 /** Count every call so a failed second step cannot erase evidence of a possible earlier write. */
 export function trackCliWrite(run: RunCli) {
@@ -59,7 +62,7 @@ export function trackCliWrite(run: RunCli) {
       throw error;
     }
   };
-  return { run: tracked, neverStarted: (error: unknown) => calls === 1 && failure !== undefined && error === failure };
+  return { run: tracked, launchFailure: (error: unknown) => calls === 1 && failure === error ? failure?.reason : undefined };
 }
 
 function execute(command: string, args: readonly string[], env: NodeJS.ProcessEnv, options: RunOptions): Promise<CliResult> {
@@ -74,13 +77,16 @@ function execute(command: string, args: readonly string[], env: NodeJS.ProcessEn
     try { child = launch(); }
     catch (error) {
       // Some native spawn errors (for example E2BIG) throw before returning a ChildProcess.
-      if ((error as NodeJS.ErrnoException).syscall === 'spawn') throw new LaunchFailed();
+      const cause = error as NodeJS.ErrnoException;
+      if (cause.syscall === 'spawn') throw new LaunchFailed(cause.code === 'ENOENT' ? 'missing' : 'unavailable');
       throw error;
     }
     let started = false;
     child.once('spawn', () => { started = true; });
     child.once('error', (error: NodeJS.ErrnoException) => {
-      if (!started && child.pid === undefined && error.syscall === `spawn ${command}`) reject(new LaunchFailed());
+      if (!started && child.pid === undefined && error.syscall === `spawn ${command}`) {
+        reject(new LaunchFailed(error.code === 'ENOENT' ? 'missing' : 'unavailable'));
+      }
     });
     // execFile reports an abort before the child exits. Wait until the CLI can no longer write its login state.
     child.once('close', () => {

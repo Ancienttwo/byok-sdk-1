@@ -13,10 +13,11 @@ const artifact = z.strictObject({
   artifactId: z.string().trim().min(1).max(256),
   format: z.enum(CLI_ARTIFACT_FORMATS),
 });
-const save = artifact.extend({
+const retryTarget = artifact.extend({ rev: z.number().int().min(1) });
+const save = retryTarget.extend({
   title: z.string().trim().min(1).max(200).regex(/^[^\x00-\x1f\x7f/\\]+$/),
   content: z.string().min(1).max(32 * 1024 * 1024),
-  rev: z.number().int().min(1),
+  confirmedAbsent: z.uuid().optional(),
 });
 const message = z.strictObject({ text: z.string().min(1).max(4096).refine(text => text.trim() !== '' && !text.includes('\0')) });
 
@@ -49,7 +50,7 @@ export function createCliConnectors(
   const connector = (id: CliConnectorId, vendor: typeof feishuCli) => new CliConnectorService(
     managedCli(root, id), vendor, {
       get: (account, input) => store.cliArtifactSave(id, account, input),
-      reserve: (account, input) => store.reserveCliArtifactSave(id, account, input),
+      reserve: (account, input, pendingRev) => store.reserveCliArtifactSave(id, account, input, pendingRev),
       release: (account, input) => store.releaseCliArtifactSave(id, account, input),
       put: (account, input, remote) => store.putCliArtifactSave(id, account, input, remote),
     },
@@ -73,9 +74,13 @@ export async function createCliConnectorDomain(context: Pick<HostContext, 'cliCo
     },
     cancel(params: unknown) { noParams(params); return connectorCall(() => service.cancel()); },
     disconnect(params: unknown) { noParams(params); return connectorCall(() => service.disconnect()); },
+    prepareRetry(params: unknown) {
+      const target = parse(retryTarget, params);
+      return connectorCall(() => service.prepareRetry(target));
+    },
     save(params: unknown) {
-      const input = parse(save, params);
-      return connectorCall(async () => artifactView(await service.save(input)));
+      const { confirmedAbsent, ...input } = parse(save, params);
+      return connectorCall(async () => artifactView(await service.save(input, undefined, confirmedAbsent)));
     },
     saved(params: unknown) {
       const input = parse(artifact, params);
@@ -94,9 +99,11 @@ export async function createCliConnectorDomain(context: Pick<HostContext, 'cliCo
   return {
     handlers: {
       'feishu.view': feishu.view, 'feishu.connect': feishu.connect, 'feishu.cancel': feishu.cancel,
-      'feishu.disconnect': feishu.disconnect, 'feishu.save': feishu.save, 'feishu.saved': feishu.saved, 'feishu.sendToSelf': feishu.sendToSelf,
+      'feishu.disconnect': feishu.disconnect, 'feishu.prepareRetry': feishu.prepareRetry,
+      'feishu.save': feishu.save, 'feishu.saved': feishu.saved, 'feishu.sendToSelf': feishu.sendToSelf,
       'dingtalk.view': dingtalk.view, 'dingtalk.connect': dingtalk.connect, 'dingtalk.cancel': dingtalk.cancel,
-      'dingtalk.disconnect': dingtalk.disconnect, 'dingtalk.save': dingtalk.save, 'dingtalk.saved': dingtalk.saved, 'dingtalk.sendToSelf': dingtalk.sendToSelf,
+      'dingtalk.disconnect': dingtalk.disconnect, 'dingtalk.prepareRetry': dingtalk.prepareRetry,
+      'dingtalk.save': dingtalk.save, 'dingtalk.saved': dingtalk.saved, 'dingtalk.sendToSelf': dingtalk.sendToSelf,
     },
     close: async () => { await Promise.all([context.cliConnectors.feishu.close(), context.cliConnectors.dingtalk.close()]); },
   };
