@@ -38,7 +38,7 @@ it('ADR-0082: projects QuestionChoice undoable/expiresAt/default and Conversatio
   const doneId = ownerThreadId(BOT.id, 'done');
   state.threads[mainId] = { id: mainId, botId: BOT.id, title: 'Main', origin: 'main', state: 'open', createdAt: 100, lastTurnOrdinal: 1 };
   state.threads[doneId] = { id: doneId, botId: BOT.id, title: 'Shipped', origin: 'owner', state: 'closed', createdAt: 100, closedAt: 500, lastTurnOrdinal: 1 };
-  addTurn(state, { id: 't-main', root: 't-main', source: 'user', request: 'Ask', botId: BOT.id, threadId: mainId, hop: 0, authority: 'owner' });
+  addTurn(state, { id: 't-main', root: 't-main', source: 'user', request: 'Ask', botId: BOT.id, threadId: mainId, authority: 'owner' });
   state.turns['t-main']!.status = 'succeeded';
   state.turns['t-main']!.conclusion = 'succeeded';
   state.turns['t-main']!.endSeq = 1;
