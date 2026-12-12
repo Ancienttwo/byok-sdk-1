@@ -2856,7 +2856,7 @@ export declare function teamSnapshot(value: unknown): TeamSnapshot;
 import { type Envelope } from '@byok-sdk/protocol';
 import { inactive } from './team.js';
 import type { ExecutionUsageFact } from './sync.js';
-import type { Thread } from './threads.js';
+import { type Thread, type ThreadsState } from './threads.js';
 import type { Rejection, Turn, TurnFailure } from './turn.js';
 // support
 type TerminalEnvelope = Extract<Envelope, {
@@ -2872,7 +2872,7 @@ type SessionState = {
     readonly threads: Readonly<Record<string, Thread>>;
 };
 // support
-type ResumeState = SessionState & {
+type ResumeState = SessionState & Pick<ThreadsState, 'threadCleanups'> & {
     readonly team: {
         readonly bots: Readonly<Record<string, Parameters<typeof inactive>[0]>>;
     };
