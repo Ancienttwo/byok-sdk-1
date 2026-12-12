@@ -1,9 +1,10 @@
 /** The Host side of the activity bridge domain (`src/bridge/domains/activity.ts`). Owned by A4 #1808. */
+import { setTimeout as sleep } from 'node:timers/promises';
 import { BridgeError } from '../../bridge/protocol.ts';
 import type { ActivityMethods } from '../../bridge/domains/activity.ts';
 import type { HostDomain, HostContext } from '../domains.ts';
 import { approvalToolTarget } from '../permissions/tool-rules.ts';
-import type { InlineApproval, PendingApprovals } from '../task-links.ts';
+import type { InlineApproval, PendingApprovals, ResolvedToolApproval } from '../task-links.ts';
 import { activityCard, inlineApprovals, pendingApprovals, taskTimes } from './cards.ts';
 
 /** How many tasks `activity.cards` lists; the oldest leaves the list, and stops being followed, first. */
@@ -101,16 +102,42 @@ export async function createActivityDomain(context: HostContext): Promise<HostDo
     }));
     return { byBot, byTask };
   });
-  const recordApprovalDecision = async (taskId: string, approvalId: string, kind: 'approve' | 'decline') => {
-    const approvals = await server.tasks.approvals(taskId);
-    const item = approvals?.items.find(entry => entry.approvalId === approvalId);
-    tasks.noteApprovalResolved({
-      taskId,
-      approvalId,
-      kind,
-      question: item?.summary ?? '',
-      at: item?.resolvedAt === undefined ? Date.now() : Date.parse(item.resolvedAt),
-    });
+  // The server decision is final before this projection starts. Retry only the read/write,
+  // retaining the resolved snapshot across store failures and deduplicating by task + approval.
+  const projecting = new Map<string, Promise<void>>();
+  const stopping = new AbortController();
+  const recordApprovalDecision = (taskId: string, approvalId: string, kind: ResolvedToolApproval['kind']) => {
+    const key = JSON.stringify([taskId, approvalId]);
+    if (projecting.has(key)) return;
+    const committedAt = Date.now();
+    const project = async () => {
+      let decision: ResolvedToolApproval | undefined;
+      // Stop after ~1 minute if the task has been retired or the store remains unavailable.
+      for (let delay = 1_000; ; delay *= 2) {
+        try {
+          if (!decision) {
+            const approvals = await server.tasks.approvals(taskId);
+            const item = approvals?.items.find(entry => entry.approvalId === approvalId);
+            if (!item) throw new Error('Approval snapshot unavailable');
+            decision = {
+              taskId, approvalId, kind, question: item.summary ?? '',
+              at: item.resolvedAt === undefined ? committedAt : Date.parse(item.resolvedAt),
+            };
+          }
+          tasks.noteApprovalResolved(decision);
+          return;
+        } catch {
+          if (stopping.signal.aborted || delay >= 60_000) {
+            console.warn('Tool decision committed, topic record could not be saved', { taskId, approvalId });
+            return;
+          }
+          if (delay === 1_000) console.warn('Tool decision committed, topic record pending', { taskId, approvalId });
+          // Shutdown wakes the retry for one last attempt while K8 and the store are still open.
+          await sleep(delay, undefined, { signal: stopping.signal, ref: false }).catch(() => {});
+        }
+      }
+    };
+    projecting.set(key, project().finally(() => projecting.delete(key)));
   };
   return {
     handlers: {
@@ -128,7 +155,7 @@ export async function createActivityDomain(context: HostContext): Promise<HostDo
         const { taskId, approvalId, always } = approveParams(params);
         if (!always) {
           await server.tasks.approve(taskId, { approvalId });
-          await recordApprovalDecision(taskId, approvalId, 'approve');
+          recordApprovalDecision(taskId, approvalId, 'approve');
           return null;
         }
         const approvals = await server.tasks.approvals(taskId);
@@ -138,7 +165,7 @@ export async function createActivityDomain(context: HostContext): Promise<HostDo
           throw new BridgeError('invalid_params', 'always is only supported for pending Host MCP tool approvals');
         }
         await server.tasks.approve(taskId, { approvalId });
-        await recordApprovalDecision(taskId, approvalId, 'approve');
+        recordApprovalDecision(taskId, approvalId, 'approve');
         const saved = await context.permissionsController.allowTool(target.server, target.tool);
         if (!saved.ok) throw new Error(saved.message);
         return null;
@@ -146,11 +173,13 @@ export async function createActivityDomain(context: HostContext): Promise<HostDo
       'activity.reject': async params => {
         const { taskId, approvalId, reason } = rejectParams(params);
         await server.tasks.reject(taskId, reason, { approvalId });
-        await recordApprovalDecision(taskId, approvalId, 'decline');
+        recordApprovalDecision(taskId, approvalId, 'decline');
         return null;
       },
     },
     close: async () => {
+      stopping.abort();
+      await Promise.all(projecting.values());
       await events.return?.();
       for (const abort of tracked.values()) abort.abort();
       await Promise.all([pump, ...following]);

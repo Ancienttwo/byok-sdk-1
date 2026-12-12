@@ -5,12 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Card, CollaborationState, Turn } from '@byok-sdk/bot-collaboration/host-kit';
 import type { RuntimeAdapter, Session } from '@byok-sdk/client';
 import { hash } from '@byok-sdk/server/execution-core/canonical';
+import type { Conversation } from '../k8/conversation.ts';
 import { HostStore } from '../store/store.ts';
 import type { TopicDecision } from '../store/types.ts';
 import {
   CONFLICT_CHECK_DECISIONS_MAX,
   CONFLICT_CHECK_MAX_BYTES,
   CONFLICT_CHECK_TEXT_MAX_CODE_POINTS,
+  ConflictChecker,
   conflictCheckPrompt,
   type ActiveTopicDigest,
 } from './conflict-check.ts';
@@ -280,6 +282,59 @@ describe('conflictCheckPrompt bounded topic content (#3049)', () => {
     for (let i = 3; i <= 7; i++) expect(prompt).toContain(`Decision Q${i} -> Answer ${i}`);
     expect(prompt).toContain('[approve, by rule] Decision Q7 -> Answer 7 (Auto-confirmed)');
     expect(prompt).toContain('[choice, by expiry] Decision Q6 -> Answer 6');
+  });
+
+  it('compares omitted topics after reopen without new activity, checkpointing only successful sends', async () => {
+    const fixture = await openStore(() => 1_000);
+    let store = fixture.store;
+    const send = vi.fn(async (_action: string, _bot: string, _thread: string, _prompt: string) => 'turn')
+      .mockRejectedValueOnce(new Error('send failed'));
+    const conversation = {
+      flushProjections: async () => {}, bot: { snapshot: () => ({ turns: {} }) },
+      hiddenRoots: () => new Map(), modelTemplates: () => ({}), mainThreadId: () => 'main', send,
+    } as unknown as Conversation;
+    const checker = () => new ConflictChecker({ store, conversation: () => conversation, runtime: {}, changed: () => {} });
+    try {
+      store.saveBot({ id: 'writer', name: 'Writer', role: 'Writes', persona: '', model: 'default' }, () => {});
+      store.saveGroup({ id: 'desk', name: 'Desk', announcement: '' });
+      for (const name of ['A', 'B', 'C']) {
+        const { topicId } = store.recordTopicPost({
+          actionId: name, author: 'user', groupId: 'desk', title: name, text: name,
+          mentions: ['writer'], targets: ['writer'], tags: [],
+        });
+        store.recordTopicFiles(topicId, [name === 'A' ? 'other.ts' : 'shared.ts']);
+        // Even one full topic exceeds the byte budget. The check must still compare a pair.
+        store.recordTopicDecision({
+          id: name, topicId, botId: 'writer', kind: 'text', question: 'Why?', by: 'owner',
+          answer: '界'.repeat(CONFLICT_CHECK_MAX_BYTES), at: 1_000,
+        });
+      }
+      const initial = checker();
+      await expect(initial.checkNow()).rejects.toThrow('send failed');
+      expect(store.conflictCheckAt()).toBe(0);
+      expect(store.conflictCheckProgress().size).toBe(0);
+      expect(await initial.checkNow()).toMatchObject({ checked: true, activeTopics: 3 });
+      const first = send.mock.calls[1]![3];
+      expect(Buffer.byteLength(first)).toBeLessThanOrEqual(CONFLICT_CHECK_MAX_BYTES);
+      expect(first).toContain('Topic "A"');
+      expect(first).toContain('Topic "B"');
+      expect(first).not.toContain('Topic "C"');
+      expect(store.conflictCheckAt()).toBe(0);
+      store.close();
+      store = HostStore.open(fixture.file);
+      const resumed = checker();
+      expect(await resumed.checkNow()).toMatchObject({ checked: true, activeTopics: 2 });
+      const next = send.mock.calls[2]![3];
+      expect(Buffer.byteLength(next)).toBeLessThanOrEqual(CONFLICT_CHECK_MAX_BYTES);
+      expect(next).toContain('Topic "B"');
+      expect(next).toContain('Topic "C"');
+      expect(next.match(/Files touched: shared\.ts/g)).toHaveLength(2);
+      expect(store.conflictCheckProgress().size).toBe(0);
+      expect(await resumed.checkNow()).toEqual({ checked: false, activeTopics: 0 });
+      expect(send).toHaveBeenCalledTimes(3);
+    } finally {
+      store.close();
+    }
   });
 
   it('holds the total UTF-8 byte cap with many rich topics and preserves provider quota footer', () => {

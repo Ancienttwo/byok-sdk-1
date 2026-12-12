@@ -103,12 +103,12 @@ function domain(events: Tasks['events'], options: { taskIds?: readonly string[];
   const tasks = {
     events, approve, reject: vi.fn(),
     timeline: async (taskId: string) => taskId === 'task-1' ? timelineSnapshot : undefined,
-    approvals: async (taskId: string) => approvalsByTask[taskId],
+    approvals: vi.fn(async (taskId: string) => approvalsByTask[taskId]),
     get: async (taskId: string) => records[taskId],
   };
   const server = { events: createdEvents(options.taskIds ?? ['task-0', 'task-1']), tasks } as unknown as ByokServer;
   const links = options.links ?? new TaskLinks();
-  return { changed, approve, links, created: createActivityDomain({ server, changed, tasks: links, productToolsets: NO_PRODUCT_TOOLSETS } as unknown as HostContext) };
+  return { changed, approve, links, tasks, created: createActivityDomain({ server, changed, tasks: links, productToolsets: NO_PRODUCT_TOOLSETS } as unknown as HostContext) };
 }
 
 describe('activity domain', () => {
@@ -129,6 +129,43 @@ describe('activity domain', () => {
     await handlers['activity.approve']({ taskId: 'task-1', approvalId: 'ap-1' });
     expect(approve).toHaveBeenCalledWith('task-1', { approvalId: 'ap-1' });
     await close!();
+  });
+
+  it.each(['approve', 'reject'] as const)('acknowledges %s even when its projection fails and retries only the record', async action => {
+    const { created, links, tasks } = domain(feed(), { taskIds: [] });
+    const note = vi.spyOn(links, 'noteApprovalResolved');
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    if (action === 'approve') tasks.approvals.mockRejectedValueOnce(new Error('read failed'));
+    else note.mockImplementationOnce(() => { throw new Error('store busy'); });
+    const { handlers, close } = await created;
+    const params = { taskId: 'task-1', approvalId: 'ap-1' };
+    try {
+      const result = action === 'approve' ? handlers['activity.approve'](params) : handlers['activity.reject'](params);
+      await expect(result).resolves.toBeNull();
+      await vi.waitFor(() => expect(warning).toHaveBeenCalledWith('Tool decision committed, topic record pending', params));
+    } finally {
+      warning.mockRestore();
+      await close!(); // Wake the delayed retry without waiting for a timer.
+    }
+    expect(tasks.approve).toHaveBeenCalledTimes(action === 'approve' ? 1 : 0);
+    expect(tasks.reject).toHaveBeenCalledTimes(action === 'reject' ? 1 : 0);
+    expect(tasks.approvals).toHaveBeenCalledTimes(action === 'approve' ? 2 : 1);
+    expect(note).toHaveBeenCalledTimes(action === 'approve' ? 1 : 2);
+    expect(note).toHaveBeenLastCalledWith({
+      ...params, kind: action === 'approve' ? 'approve' : 'decline', question: 'Write?', at: expect.any(Number),
+    });
+  });
+
+  it('leaves a failed server decision as an error and never queues its record', async () => {
+    const { created, tasks } = domain(feed(), { taskIds: [] });
+    tasks.approve.mockRejectedValueOnce(new Error('decision failed'));
+    const { handlers, close } = await created;
+    try {
+      await expect(handlers['activity.approve']({ taskId: 'task-1', approvalId: 'ap-1' })).rejects.toThrow('decision failed');
+      expect(tasks.approvals).not.toHaveBeenCalled();
+    } finally {
+      await close!();
+    }
   });
 
   it('writes the existing per-tool allow rule on activity.approve({ always: true }) and fails closed for non-MCP approvals (ADR-0084)', async () => {
@@ -321,6 +358,7 @@ describe('activity domain', () => {
       const settledCard = await handlers['activity.card']({ taskId: 'task-live' });
       expect(settledCard.summary).toEqual({ tools: 3, activeTool: 'search', failures: 1, pendingApprovals: 0 });
       expect(settledCard.approvals?.items[0]).toMatchObject({ approvalId: 'ap-live', status: 'approved', correlation: 'paired' });
+      await vi.waitFor(() => expect(resolvedApprovals).toHaveLength(1));
       expect(resolvedApprovals).toEqual([{
         taskId: 'task-live',
         approvalId: 'ap-live',
@@ -337,7 +375,7 @@ describe('activity domain', () => {
       await handlers['activity.reject']({ taskId: 'task-live', approvalId: 'ap-reject', reason: 'Too risky' });
       const afterRejectCard = await handlers['activity.card']({ taskId: 'task-live' });
       const rejectedItem = afterRejectCard.approvals!.items.find(item => item.approvalId === 'ap-reject')!;
-      expect(resolvedApprovals).toHaveLength(2);
+      await vi.waitFor(() => expect(resolvedApprovals).toHaveLength(2));
       expect(resolvedApprovals[1]).toEqual({
         taskId: 'task-live',
         approvalId: 'ap-reject',

@@ -57,6 +57,7 @@ const sqlEnum = (values: readonly string[]) => values.map(value => `'${value}'`)
 
 // Stores from other versions are refused under the start-fresh rule (ADR-057 D9).
 const SCHEMA_VERSION = 17;
+const CONFLICT_TOPIC_PREFIX = 'conflict_check_topic:';
 /**
  * `entries.thread_id`: an input or a clear names its thread, a reply has its Turn's. `entries.refused`: K8's refusal code
  * of an input it will never take (its thread closed, ADR-057 D4a). 
@@ -1511,8 +1512,24 @@ export class HostStore {
     return (this.db.prepare(`SELECT value FROM meta WHERE key = 'conflict_check_at'`).get() as { value: number }).value;
   }
 
-  setConflictCheckAt(at: number): void {
-    this.db.prepare(`UPDATE meta SET value = ? WHERE key = 'conflict_check_at'`).run(at);
+  /** Per-topic checkpoints while a bounded conflict check spans multiple sends. */
+  conflictCheckProgress(): Map<string, number> {
+    const rows = this.db.prepare('SELECT key, value FROM meta WHERE key GLOB ?')
+      .all(`${CONFLICT_TOPIC_PREFIX}*`) as Array<{ key: string; value: number }>;
+    return new Map(rows.map(row => [row.key.slice(CONFLICT_TOPIC_PREFIX.length), row.value]));
+  }
+
+  /** Advance only the submitted topics, or finish the entire pass and clear its partial checkpoints. */
+  setConflictCheckAt(at: number, partial?: readonly string[]): void {
+    this.transaction(() => {
+      if (partial) {
+        const mark = this.db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)');
+        for (const topicId of partial) mark.run(`${CONFLICT_TOPIC_PREFIX}${topicId}`, at);
+        return;
+      }
+      this.db.prepare(`UPDATE meta SET value = ? WHERE key = 'conflict_check_at'`).run(at);
+      this.db.prepare('DELETE FROM meta WHERE key GLOB ?').run(`${CONFLICT_TOPIC_PREFIX}*`);
+    });
   }
 
   /** What ties the Bot's `main` Turns to topics: the inputs of owner posts (by action id) and the forwards of Bot calls (by root). */

@@ -84,6 +84,7 @@ function cutUtf8(text: string, maxBytes: number): string {
 function formatTopicBlock(
   topic: ActiveTopicDigest,
   quotaIssues: ReadonlyMap<string, ProviderQuotaIssue>,
+  maxBytes = Infinity,
 ): string {
   const lines = [
     `- Topic "${topic.title}" (group "${topic.groupName}"):`,
@@ -112,7 +113,20 @@ function formatTopicBlock(
       lines.push(`    - [${decision.kind}, by ${decision.by}] ${decision.question} -> ${decision.answer}${consequence}`);
     }
   }
-  return lines.join('\n');
+  const block = lines.join('\n');
+  if (Buffer.byteLength(block) <= maxBytes) return block;
+
+  // Keep short fields intact and share the remaining bytes across long ones. A large
+  // decision or thread list must not crowd out another topic or its file paths.
+  const sizes = lines.map(line => Buffer.byteLength(line)).sort((a, b) => a - b);
+  let remaining = maxBytes - (lines.length - 1);
+  let limit = 0;
+  for (const [i, size] of sizes.entries()) {
+    limit = Math.floor(remaining / (sizes.length - i));
+    if (size >= limit) break;
+    remaining -= size;
+  }
+  return lines.map(line => cutUtf8(line, limit)).join('\n');
 }
 
 function providerQuotaIssues(
@@ -194,6 +208,14 @@ export function conflictCheckPrompt(
   quotaIssues: ReadonlyMap<string, ProviderQuotaIssue>,
   maxBytes = CONFLICT_CHECK_MAX_BYTES,
 ): string {
+  return conflictCheckBatch(topics, quotaIssues, maxBytes).prompt;
+}
+
+function conflictCheckBatch(
+  topics: readonly ActiveTopicDigest[],
+  quotaIssues: ReadonlyMap<string, ProviderQuotaIssue>,
+  maxBytes = CONFLICT_CHECK_MAX_BYTES,
+): { prompt: string; included: number } {
   const header = [
     '[Cross-topic conflict check]',
     'Review the active topics below for:',
@@ -206,15 +228,25 @@ export function conflictCheckPrompt(
     'Active topics:',
   ].join('\n');
   const flagged = [...quotaIssues.values()].sort((a, b) => a.provider.localeCompare(b.provider));
-  const footer = flagged.length
+  const quotaSummary = flagged.length
     ? ['', 'Low or exhausted providers:', ...flagged.map(issue => `- ${issue.provider}: ${issue.detail}`)].join('\n')
     : '';
+  const footer = cutUtf8(quotaSummary, Math.floor(maxBytes / 4));
   const headerBytes = Buffer.byteLength(header, 'utf8');
   const footerBytes = footer ? Buffer.byteLength(`\n${footer}`, 'utf8') : 0;
   const included: string[] = [];
   let usedBytes = headerBytes + footerBytes;
+  const noticeBytes = topics.length > 2
+    ? Buffer.byteLength(`\n- (${topics.length} more active topics omitted for input budget)`)
+    : 0;
+  const pairBudget = Math.floor((maxBytes - usedBytes - noticeBytes) / 2) - 1;
+  const firstPair = topics.slice(0, 2).map(topic => formatTopicBlock(topic, quotaIssues));
+  if (firstPair.length === 2 && pairBudget >= 256 && firstPair.reduce((sum, block) => sum + Buffer.byteLength(block), 0) > 2 * pairBudget) {
+    for (let i = 0; i < 2; i++) firstPair[i] = formatTopicBlock(topics[i]!, quotaIssues, pairBudget);
+  }
+  let includedTopics = 0;
   for (let i = 0; i < topics.length; i++) {
-    const block = formatTopicBlock(topics[i]!, quotaIssues);
+    const block = firstPair[i] ?? formatTopicBlock(topics[i]!, quotaIssues);
     const blockBytes = Buffer.byteLength(`\n${block}`, 'utf8');
     const remaining = topics.length - (i + 1);
     const reserveOmission = remaining > 0
@@ -222,6 +254,7 @@ export function conflictCheckPrompt(
       : 0;
     if (usedBytes + blockBytes + reserveOmission <= maxBytes) {
       included.push(block);
+      includedTopics++;
       usedBytes += blockBytes;
       continue;
     }
@@ -231,7 +264,7 @@ export function conflictCheckPrompt(
     break;
   }
   const result = [header, ...included, ...(footer ? [footer] : [])].join('\n');
-  return Buffer.byteLength(result, 'utf8') <= maxBytes ? result : cutUtf8(result, maxBytes);
+  return { prompt: cutUtf8(result, maxBytes), included: includedTopics };
 }
 
 export class ConflictChecker {
@@ -299,6 +332,7 @@ export class ConflictChecker {
     }
 
     const lastCheckAt = this.#store.conflictCheckAt();
+    const progress = this.#store.conflictCheckProgress();
     const now = Date.now();
     const groupsById = new Map(this.#store.groups().map(group => [group.id, group.name] as const));
     const botsById = new Map(this.#store.bots().map(bot => [bot.id, bot] as const));
@@ -403,7 +437,7 @@ export class ConflictChecker {
         }
       }
 
-      if (activityAt <= lastCheckAt) continue;
+      if (activityAt <= Math.max(lastCheckAt, progress.get(topic.id) ?? 0)) continue;
 
       const latestOwnerPost = posts.filter(post => post.author === 'user').at(-1)?.text;
       active.push({
@@ -425,14 +459,19 @@ export class ConflictChecker {
 
     if (active.length < 2) return { checked: false, activeTopics: active.length };
 
-    active.sort((a, b) => b.activityAt - a.activityAt || a.digest.topicId.localeCompare(b.digest.topicId));
+    // Drain older outstanding work first so fresh activity cannot starve an omitted topic.
+    active.sort((a, b) => a.activityAt - b.activityAt || a.digest.topicId.localeCompare(b.digest.topicId));
     const quotaIssues = providerQuotaIssues(state, conversation, this.#runtime, now);
-    const prompt = conflictCheckPrompt(active.map(entry => entry.digest), quotaIssues);
+    const { prompt, included } = conflictCheckBatch(active.map(entry => entry.digest), quotaIssues);
+    if (included < 2) return { checked: false, activeTopics: active.length };
     const actionId = `conflict-check-${now}-${randomUUID().slice(0, 8)}`;
     const mainThread = conversation.mainThreadId(mainBot.id);
     this.#store.recordHiddenRoot(actionId, mainBot.id, 'conflict_check');
     const turnId = await conversation.send(actionId, mainBot.id, mainThread, prompt);
-    this.#store.setConflictCheckAt(now);
+    // Overlap adjacent batches by one topic, including when only a single topic was omitted.
+    // Persist only after send succeeds, and leave the global checkpoint alone until the final batch.
+    const partial = included < active.length ? active.slice(0, included - 1).map(entry => entry.digest.topicId) : undefined;
+    this.#store.setConflictCheckAt(now, partial);
     this.#changed();
     return { checked: true, activeTopics: active.length, turnId };
   }
