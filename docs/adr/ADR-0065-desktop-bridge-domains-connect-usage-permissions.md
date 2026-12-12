@@ -128,6 +128,8 @@ export interface ProductAccountView {
 - **Same owner rules**: Allowed methods use the local bridge's handlers, validators and view models. Inputs enter as `local` and use the selected Bot/thread runtime and workspace under its normal sandbox. Remote owners can decide or cancel confirmation cards, approve or reject tools, and select configured toolsets and skills with `bot.save`.
 - **Desktop-only setup**: The allow-list and setup-hint table in `examples/desktop-bot-app/src/host/connect/remote-bridge.ts` define the boundary. Account, credential, settings, tools, connectors, permissions, effects and raw local-path operations stay on the computer. A denied call returns `remote_method_forbidden` with a machine-readable `setupHint` for the local page. Subscribers receive current Host state, change hints and live draft revisions for threads followed through the shared `board.view` handler. The adapter owns the transport and framing.
 
+**Host ownership, 2026-12-12 · [ADR-0088 D5](ADR-0088-sdk-capability-extensions.md#d5-personal-host-与-saas-host).** A paired product client can act for the owner through this bridge. Pairing leaves the desktop Host in charge of its work. A SaaS Host dispatching its own task to a paired daemon follows the [hosted contract](../hosted-host-contract.md) instead. The two paths must never schedule the same work twice.
+
 #### D2b. Inbound MCP Server for Outside Apps (Streamable HTTP + stdio)
 
 - **Extension point (`InboundMcpProvider`)**: Injected at `HostCompositionOptions.connect?.inboundMcp`. Declares:
@@ -264,7 +266,9 @@ export type ProductMeterView =
 
 #### D4a. Product-Declared `hostReservedToolsets` Shown as Locked
 
-- **Host composition extension (`productToolsets`)**: `HostCompositionOptions.productToolsets?: readonly ProductReservedToolsetSpec[]` (`examples/desktop-bot-app/src/host/compose.ts:48-53`, `examples/desktop-bot-app/src/host/permissions/types.ts:6-14`):
+**Revision 2026-12-12 · [ADR-0088](ADR-0088-sdk-capability-extensions.md).** A fork can supply product toolsets through [`extensions/host.ts`](../../examples/desktop-bot-app/extensions/host.ts). The desktop [launcher](../../examples/desktop-bot-app/src/host/launch.ts) accepts static composition fields or a `createExtensions` factory. This trusted application entry point is distinct from the user tool registry. A locked definition protects the reviewed server binding. Users can still select optional tools and make per-tool decisions.
+
+- **Host composition extension (`productToolsets`)**: `HostCompositionOptions.productToolsets?: readonly ProductReservedToolsetSpec[]` ([current type](../../examples/desktop-bot-app/src/host/permissions/types.ts)):
   ```ts
   export interface ProductReservedToolsetSpec {
     readonly id: string;
@@ -272,12 +276,13 @@ export type ProductMeterView =
     readonly description?: string;
     readonly config: HostReservedToolsetConfig; // stdio (with env/approveTools/taskContext) or Streamable HTTP
     readonly attachment: 'all_bots' | 'selectable';
+    readonly defaultSelected?: true;
     readonly allowWithoutAsking?: boolean;
   }
   ```
 - **Registry composition & `HostMcpToolRule` mapping**:
-  - `composeHost` evaluates `productToolsetPolicy(options.productToolsets ?? [], [WIDGET_TOOLSET_ID, ...EFFECTS_READER_TOOLSET_IDS])` (`examples/desktop-bot-app/src/host/compose.ts:367-371`, `examples/desktop-bot-app/src/host/permissions/product-toolsets.ts:7-41`), merging `productToolsets.configs`, `WIDGET_TOOLSET_ID`, and `effectsReservedToolsets` into `DaemonConfig.hostReservedToolsets` (`compose.ts:492-496`), and failing closed on any id or server-name collision with `WIDGET_TOOLSET_ID`, `EFFECTS_READER_TOOLSET_IDS`, another product toolset, or user `mcp-toolsets.json` (`product-toolsets.ts:17-19`, `compose.ts:368-371`).
-  - Toolsets with `attachment: 'all_bots'` join `executionCatalog`'s template `requiredToolsets` alongside `WIDGET_TOOLSET_ID` (`compose.ts:518-519`, `examples/desktop-bot-app/src/host/k8/domain.ts:47-51`), while `attachment: 'selectable'` toolsets enter `McpToolsetsController`'s `selectableProductIds` (`compose.ts:520`, `examples/desktop-bot-app/src/host/settings/domain.ts:250,290-292`) so Bots may select them without unlocking their definitions.
+  - [`composeHost`](../../examples/desktop-bot-app/src/host/compose.ts) uses [`productToolsetPolicy`](../../examples/desktop-bot-app/src/host/permissions/product-toolsets.ts) to compose reserved definitions and reject conflicting IDs or server names across products, Host reservations (widgets, pages, Outlook and effects) and user definitions. Ordering never grants an override.
+  - `all_bots` contributes required IDs. `selectable` contributes choices to [Settings](../../examples/desktop-bot-app/src/host/settings/domain.ts). Within those choices, `defaultSelected` supplies an initial selection. It neither makes a toolset mandatory nor authorizes a call. [Market data](ADR-0075-market-data-toolset.md) exercises this distinction. Keep explicit opt-outs and respect the selection limit.
   - Per ADR-058 D1, `productToolsetPolicy` maps each tool listed in each server's `approveTools` to a `HostMcpToolRule` entry `{ server: name, tool, access: 'read', decision: spec.allowWithoutAsking ? 'allow' : 'ask' }` (`examples/desktop-bot-app/src/host/permissions/product-toolsets.ts:28-32`), which `composeHost` merges alongside widget rules, `effectsMcpToolRules()`, and any embedding-Host `options.mcpToolRules` into `DaemonOfferOptions.mcpToolRules` via `lateOfferOptions` (`compose.ts:172-188,482-485,498`).
   - A tool of a product toolset that is **not** in its `approveTools` receives no `HostMcpToolRule` entry and therefore defaults to `ask` in `createHostMcpPermissions` (`packages/client/src/daemon/task-runner/host-mcp-permissions.ts:46-54`; the owner keeps this unclassified-defaults-to-`ask` rule).
 - **Locked, secret-free projection**: `permissions.view` projects each `productToolsets` entry as a locked row (`LockedToolsetView`: `{ id, label, description, source: 'product', locked: true, readOnly: true, attachment, servers: [{ name, transport: 'stdio' | 'http', approveTools }] }`, `examples/desktop-bot-app/src/host/permissions/types.ts:16-26`). It **never** exposes `env` values, HTTP `headers`, or credentials.

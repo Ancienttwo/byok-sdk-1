@@ -32,6 +32,7 @@ import { composeHost, lateOfferOptions, lateServerConsumers, stoppedDaemonConfig
 import { k8LedgerTenant } from './k8/conversation.ts';
 import { precheckHostStores } from './precheck.ts';
 import { RESTORE_COMMAND, SNAPSHOT_COMMAND, SNAPSHOT_STATUS_COMMAND, START_FRESH_COMMAND } from '../recovery/protocol.ts';
+import { snapshotStores } from '../recovery/stores.ts';
 import { runRestoreCommand, runSnapshotCommand, runSnapshotStatusCommand, runStartFreshCommand, startFresh } from './recovery.ts';
 import { runDesktopHost, superviseHost, type DesktopHostExtensions, type HostArgvRoleContext } from './launch.ts';
 import brand from '../../brand.config.ts';
@@ -208,21 +209,47 @@ async function createKeysStore041(file: string): Promise<void> {
 }
 
 describe('desktop Host composition', () => {
-  it('runs remote owner sends and answers cards and tool approvals through the desktop domains', { timeout: 30_000 }, async () => {
+  it.each(['fresh', 'seeded'])('runs remote owner sends, approvals and cancellation without a product extension (%s store)', { timeout: 60_000 }, async state => {
     await makeRoot();
     const runtime = new DesktopResultRuntime('codex');
     const adapters = vi.spyOn(runtimeAdapters, 'createRuntimeAdapters').mockReturnValue([runtime]);
     const input = vi.spyOn(BotCollaboration.prototype, 'input');
     onTestFinished(() => { adapters.mockRestore(); input.mockRestore(); });
+    const config = options();
+    const bot = { id: 'writer', name: 'Writer', role: 'Writes', persona: 'Short.', model: 'codex', autonomy: 'auto' as const };
+    const board = { botId: bot.id, threadId: null };
+    if (state === 'seeded') {
+      const enabled: HostCompositionOptions = { ...config, productToolsets: [{
+        id: 'market-data', label: 'Market data', attachment: 'selectable', defaultSelected: true,
+        config: { mcpServers: { 'market-data': exitingServer } },
+      }] };
+      const previous = await composeHost(enabled);
+      try {
+        const { handlers } = previous.domains;
+        const reader = { ...bot, id: 'reader', name: 'Reader' };
+        expect(await handlers['bot.save'](bot)).toBeNull();
+        expect(await handlers['bot.save'](reader)).toBeNull();
+        expect((await handlers['board.view'](board)).bots.map(row => row.toolsets)).toEqual([['market-data'], ['market-data']]);
+        const { revision } = await handlers['settings.toolsets'](undefined);
+        expect(await handlers['bot.save']({ ...reader, toolsets: [], toolsetsRevision: revision })).toBeNull();
+      } finally { await previous.close(); }
+      const restarted = await composeHost(enabled);
+      try {
+        const { bots } = await restarted.domains.handlers['board.view'](board);
+        expect(Object.fromEntries(bots.map(row => [row.id, row.toolsets ?? []]))).toEqual({ writer: ['market-data'], reader: [] });
+      } finally { await restarted.close(); }
+    }
     let remote!: RemoteBridgeHost;
-    const host = await composeHost({ ...options(), connect: { productAccount: pairedAccount(bridge => { remote = bridge; }) } });
+    const host = await composeHost({ ...config, connect: { productAccount: pairedAccount(bridge => { remote = bridge; }) } });
     try {
       await host.daemon.whenOpen({ signal: AbortSignal.timeout(5000) });
       const { handlers } = host.domains;
       await handlers['settings.setProviders']({ configuration: { coordinator: 'codex',
         overlays: { codex: { classification: { tier: 'fast', capabilities: ['coding'] } } } } });
-      const bot = { id: 'writer', name: 'Writer', role: 'Writes', persona: 'Short.', model: 'codex', autonomy: 'auto' as const };
+      expect((await handlers['permissions.view'](undefined)).productToolsets).toEqual([]);
+      expect((await handlers['settings.toolsets'](undefined)).productToolsets).toBeUndefined();
       expect(await remote.call('bot.save', bot)).toEqual({ ok: true, result: null });
+      expect((await handlers['board.view'](board)).bots.flatMap(row => row.toolsets ?? [])).toEqual([]);
       const threadId = mainThreadId(bot.id);
       const params = { actionId: 'remote-send', botId: bot.id, threadId, text: 'Hello', source: 'local', origin: 'cloud' };
       const sent = await remote.call('thread.send', params);
@@ -259,9 +286,18 @@ describe('desktop Host composition', () => {
       const decision = { cardId, decision: 'rejected' as const };
       expect(await remote.call('thread.decideCard', decision)).toEqual({ ok: true, result: null });
       expect(k8.snapshot().cards[cardId]?.state).toBe('rejected');
+      expect(k8.core.intent(turnId)!.execution.payload.requiredToolsets ?? []).not.toContain('market-data');
+      await handlers['thread.cancel']({ turnId });
+      await vi.waitFor(() => expect(k8.core.intent(turnId)?.conclusion).toBeDefined());
     } finally {
       await host.close();
     }
+    const reopened = await composeHost(config);
+    try {
+      const { handlers } = reopened.domains;
+      expect((await handlers['board.view'](board)).bots.flatMap(row => row.toolsets ?? [])).toEqual([]);
+      expect(await handlers['bot.save']({ ...bot, persona: 'More detail.' })).toBeNull();
+    } finally { await reopened.close(); }
   });
 
   it('attaches after the domains open and aborts and awaits the attachment before closing them', async () => {
@@ -399,7 +435,7 @@ describe('desktop Host composition', () => {
 
   it('dispatches custom argv roles after built-in roles and resolves lazy Host extensions without leaking hooks', async () => {
     await makeRoot();
-    expectTypeOf(hostExtension).toEqualTypeOf<DesktopHostExtensions>();
+    expectTypeOf(hostExtension).toMatchTypeOf<DesktopHostExtensions>();
     const argv = process.argv;
     const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
     const stdout = Object.getOwnPropertyDescriptor(process, 'stdout')!;
@@ -421,6 +457,16 @@ describe('desktop Host composition', () => {
         helperHost: { executable: process.execPath, entry },
       });
       expect(exitRole).toHaveBeenCalledExactlyOnceWith(42);
+      expect(createExtensions).not.toHaveBeenCalled();
+      expect(compose).not.toHaveBeenCalled();
+
+      // Neither omission nor a declined helper role should start the supervisor.
+      process.argv = [process.execPath, entry, 'withdrawn-role'];
+      for (const extensions of [{}, { runArgvRole, createExtensions }]) {
+        const unknown = vi.fn<(code: number) => void>();
+        await runDesktopHost(unknown, extensions);
+        expect(unknown).toHaveBeenCalledExactlyOnceWith(1);
+      }
       expect(createExtensions).not.toHaveBeenCalled();
       expect(compose).not.toHaveBeenCalled();
 
@@ -455,6 +501,8 @@ describe('desktop Host composition', () => {
         expect(compose).toHaveBeenCalledOnce();
         const composed = compose.mock.calls[0]![0];
         expect(composed.reportExtensions).toBe(defaultReportExtensions);
+        expect(composed.productToolsets).toBeUndefined();
+        expect(composed.snapshotSources).toBeUndefined();
         expect(composed.mcpToolRules).toEqual([{ server: 'fork-data', tool: 'query', access: 'read', decision: 'allow' }]);
         expect('runArgvRole' in composed).toBe(false);
         expect('createExtensions' in composed).toBe(false);
@@ -1250,7 +1298,7 @@ describe('desktop Host composition', () => {
       adapters.mockRestore();
       input.mockRestore();
     }
-    expect(readSqliteFileUnchanged(store, db => db.prepare(`SELECT value FROM meta WHERE key = 'schema'`).get()?.value)).toBe(17);
+    expect(readSqliteFileUnchanged(store, db => db.prepare(`SELECT value FROM meta WHERE key = 'schema'`).get()?.value)).toBe(18);
   });
 
   it('reopens a retained transcript and carries only the selected Bot toolsets into frozen executions', { timeout: 60_000 }, async () => {
@@ -1279,7 +1327,7 @@ describe('desktop Host composition', () => {
       expect(readSqliteFileUnchanged(file, db => ({
         schema: db.prepare(`SELECT value FROM meta WHERE key = 'schema'`).get()?.value,
         bots: db.prepare(`SELECT toolsets, skills FROM bots ORDER BY id`).all(),
-      }))).toEqual({ schema: 17, bots: [{ toolsets: '[]', skills: '[]' }, { toolsets: '[]', skills: '[]' }] });
+      }))).toEqual({ schema: 18, bots: [{ toolsets: '[]', skills: '[]' }, { toolsets: '[]', skills: '[]' }] });
 
       const toolset = { mcpServers: { docs: exitingServer } };
       const empty = await first['settings.toolsets'](undefined);
@@ -1398,7 +1446,7 @@ describe('desktop Host composition', () => {
       expect(view.bots.find(bot => bot.id === writer.id)).toMatchObject(writer);
       transcript = view.thread!.items;
       expect(transcript).toMatchObject([{ kind: 'input', text: 'A question from the seeded transcript.' }, { kind: 'reply', text: 'An answer from the seeded transcript.' }]);
-      expect(readSqliteFileUnchanged(file, db => db.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value)).toBe(17);
+      expect(readSqliteFileUnchanged(file, db => db.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value)).toBe(18);
       const { revision } = await first.client.call('settings.skills', undefined);
       const added = await first.client.call('settings.addSkillFolder', { id: 'review', path: folder, expectedRevision: revision });
       if (!added.ok) throw new Error(added.message);
@@ -1675,7 +1723,7 @@ describe('desktop Host composition', () => {
     const olderBefore = await hostFiles(dir);
     expect(inspectHostStore(file)).toMatchObject({
       store: 'host-store', verdict: 'new-path-repair', code: 'host_store_schema_unsupported',
-      reason: expect.stringMatching(/schema 6; this Host reads only schema 17\. Start fresh/),
+      reason: expect.stringMatching(/schema 6; this Host reads schema 18 and migrates schema 17\. Start fresh/),
     });
     expect(await hostFiles(dir)).toEqual(olderBefore);
 
@@ -1684,7 +1732,7 @@ describe('desktop Host composition', () => {
     v13.close();
     expect(inspectHostStore(file)).toMatchObject({
       store: 'host-store', verdict: 'new-path-repair', code: 'host_store_schema_unsupported',
-      reason: expect.stringMatching(/schema 13; this Host reads only schema 17\. Start fresh/),
+      reason: expect.stringMatching(/schema 13; this Host reads schema 18 and migrates schema 17\. Start fresh/),
     });
 
     const v15 = new DatabaseSync(file);
@@ -1692,7 +1740,7 @@ describe('desktop Host composition', () => {
     v15.close();
     expect(inspectHostStore(file)).toMatchObject({
       store: 'host-store', verdict: 'new-path-repair', code: 'host_store_schema_unsupported',
-      reason: expect.stringMatching(/schema 15; this Host reads only schema 17\. Start fresh/),
+      reason: expect.stringMatching(/schema 15; this Host reads schema 18 and migrates schema 17\. Start fresh/),
     });
 
     // Pre-release schema 16 stores (main base a5f1d593: google_account + drive_saves, no artifact_saves/pages)
@@ -1709,9 +1757,9 @@ describe('desktop Host composition', () => {
     const v16Before = await readFile(v16File);
     expect(inspectHostStore(v16File)).toMatchObject({
       store: 'host-store', verdict: 'new-path-repair', code: 'host_store_schema_unsupported',
-      reason: expect.stringMatching(/schema 16; this Host reads only schema 17\. Start fresh/),
+      reason: expect.stringMatching(/schema 16; this Host reads schema 18 and migrates schema 17\. Start fresh/),
     });
-    expect(() => HostStore.open(v16File)).toThrow(/schema 16; this Host reads only schema 17\. Start fresh/);
+    expect(() => HostStore.open(v16File)).toThrow(/schema 16; this Host reads schema 18 and migrates schema 17\. Start fresh/);
     expect(await readFile(v16File)).toEqual(v16Before);
 
     const walDir = path.join(root, 'inspect-wal');
@@ -1721,14 +1769,14 @@ describe('desktop Host composition', () => {
     execFileSync(process.execPath, ['-e', `
       const { DatabaseSync } = require('node:sqlite');
       const db = new DatabaseSync(process.argv[1]);
-      db.exec("PRAGMA wal_autocheckpoint = 0; BEGIN IMMEDIATE; UPDATE meta SET value = 18 WHERE key = 'schema'; COMMIT;");
+      db.exec("PRAGMA wal_autocheckpoint = 0; BEGIN IMMEDIATE; UPDATE meta SET value = 19 WHERE key = 'schema'; COMMIT;");
       process.exit(0);
     `, walFile]);
-    expect(readSqliteFileUnchanged(walFile, db => db.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value)).toBe(17);
+    expect(readSqliteFileUnchanged(walFile, db => db.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value)).toBe(18);
     const walBefore = await hostFiles(walDir);
     expect(inspectHostStore(walFile)).toMatchObject({
       store: 'host-store', verdict: 'rejected', code: 'host_store_schema_unsupported',
-      reason: expect.stringMatching(/schema 18; this Host reads only schema 17/),
+      reason: expect.stringMatching(/schema 19; this Host reads schema 18 and migrates schema 17/),
     });
     expect(await hostFiles(walDir)).toEqual(walBefore);
 
@@ -1762,7 +1810,7 @@ describe('desktop Host composition', () => {
     const stopped = await stoppedState(options());
     expect(stopped).toMatchObject({
       state: 'stopped', pid: process.pid, storeRefused: true,
-      reason: expect.stringMatching(/^Store host-store at .* is new-path-repair \(host_store_schema_unsupported\): Host store .* has schema 6; this Host reads only schema 17\. Start fresh/),
+      reason: expect.stringMatching(/^Store host-store at .* is new-path-repair \(host_store_schema_unsupported\): Host store .* has schema 6; this Host reads schema 18 and migrates schema 17\. Start fresh/),
     });
     expect(await hostFiles(hostDir)).toEqual(before);
     await expect(stat(path.join(root, 'store'))).rejects.toMatchObject({ code: 'ENOENT' });
@@ -1861,6 +1909,49 @@ describe('desktop Host composition', () => {
     input.write(encodeMessage({ id: 3, method: 'shutdown' }));
     expect(JSON.parse((await reply)[0] as string)).toEqual({ id: 3, result: null });
     await host;
+  });
+
+  it('upgrades 0.52 with one explicit Start fresh and retains the old snapshot, ledger and permissions (#3163)', { timeout: 120_000 }, async () => {
+    await makeRoot();
+    useFakeRuntimeAdapters();
+    const config = options();
+    const layout = { storeDir: config.storeDir, scratchRoot: { path: path.join(config.storeDir, 'tmp') }, hostStorageRoot: config.hostStorageRoot };
+    const host = path.join(layout.hostStorageRoot, 'host');
+    const file = path.join(host, 'store.sqlite');
+    await mkdir(host, { recursive: true });
+    await mkdir(layout.storeDir);
+    const old = new DatabaseSync(file);
+    try {
+      old.exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;
+        INSERT INTO meta VALUES ('schema', 15);
+        CREATE TABLE rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL, announcement TEXT NOT NULL DEFAULT '',
+          archived INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL) STRICT;
+        INSERT INTO rooms (id, name, created) VALUES ('r1', 'research', 1)`);
+    } finally { old.close(); }
+    const permissions = JSON.stringify({ schemaVersion: 2, revision: 4, tools: { 'agent-browser/click': 'deny' } });
+    await writeFile(path.join(host, 'permissions.json'), permissions);
+    new HostLedger(path.join(host, 'k8.sqlite'), k8LedgerTenant(config.productId), { ...botLedgerOptions, expectedFormats: { k8: 10 } }).close();
+    const original = await hostFiles(host);
+    expect(await stoppedState(config)).toMatchObject({
+      state: 'stopped', storeRefused: true, reason: expect.stringMatching(/schema 15;.*Start fresh.*snapshot/),
+    });
+    expect(await hostFiles(host)).toEqual(original);
+
+    await snapshotStores(layout, '0.52.0');
+    await startFresh({ layout, stamp: 'upgrade', productId: config.productId, deviceCredentials: config.deviceCredentials! });
+    const restarted = await composeHost(config);
+    try {
+      expect(restarted.daemon.status().lifecycle.phase).toBe('running');
+    } finally { await restarted.close(); }
+    expect(readSqliteFileUnchanged(file, db => db.prepare("SELECT value FROM meta WHERE key = 'schema'").get()?.value)).toBe(18);
+    const aside = `${host}.aside-upgrade`;
+    const retained = path.join(aside, 'snapshots', '0.52.0', 'host');
+    for (const dir of [aside, retained]) {
+      for (const { name, sha256 } of original) {
+        expect(createHash('sha256').update(await readFile(path.join(dir, name))).digest('hex')).toBe(sha256);
+      }
+    }
+    expect(readSqliteFileUnchanged(path.join(retained, 'store.sqlite'), db => db.prepare('SELECT name FROM rooms').get()?.name)).toBe('research');
   });
 
   it('starts fresh: moves the stores aside, clears the enrollment last, and moves everything back when the clear is refused', { timeout: 120_000 }, async () => {

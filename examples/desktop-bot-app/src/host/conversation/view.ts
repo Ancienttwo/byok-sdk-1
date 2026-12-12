@@ -1,9 +1,8 @@
 import type { CollaborationState, Turn } from '@byok-sdk/bot-collaboration/host-kit';
 import { reactionMessageKey, type QuestionAnsweredBy } from '@byok-sdk/bot-collaboration/rules';
-import type { REPORT_LAYOUT_SCHEMA_VERSION, ReportEnvelope } from '@byok-sdk/protocol/report-layout';
 import type { PageItemId, PageVersionSummary } from '../../pages/types.ts';
 import type { WidgetItemId } from '../../widgets/spec.ts';
-import type { HostItem } from '../../widgets/types.ts';
+import type { ReportViewItem, WidgetViewItem } from '../genui/wire.ts';
 import type { BotRow, ReportItemId, TranscriptEntry, TurnRecord, WidgetRecord } from '../store/types.ts';
 import type { InlineApproval } from '../task-links.ts';
 import { ARTIFACT_SLOT, newestFirst, type ArtifactKey } from '../threads/artifacts.ts';
@@ -147,33 +146,16 @@ export type ConversationItem =
     readonly closed?: true;
   }
   /** The key is the widget's id. It stays the same when a `replaces` writes a new rev. */
-  | (HostItem & { readonly key: WidgetItemId; readonly folded: boolean })
+  | WidgetViewItem
   /**
    * The threads one Turn started (threads the Bot opened from it, key `n<id>`), as one dispatch
    * receipt under that Turn's reply; a thread whose starting Turn is unknown is a receipt of its own after the last row.
    */
   | { readonly kind: 'threads'; readonly key: string; readonly folded: boolean; readonly threads: readonly ThreadSummary[] }
-  | ReportItem
+  | ReportViewItem
   | PageItem
   /** A confirmation card the thread proposed (ADR-058, DESIGN.md §26): after the reply of its Turn. */
   | CardItem;
-
-/**
- * One report (ADR-056 D5): its L1 envelope and the Host-stamped rev, under the report's `r<n>` key, which a retry keeps.
- * The payload is not here: `thread.report` reads it.
- */
-export interface ReportItem {
-  readonly kind: 'report';
-  readonly key: ReportItemId;
-  readonly rev: number;
-  readonly schemaVersion: typeof REPORT_LAYOUT_SCHEMA_VERSION;
-  /**
-   * Null when L1 refuses to build the envelope of the stored payload (ADR-056 D5). Compose and retry check it before
-   * they write, so only a damaged store or a stricter L1 gets here; the rest of the conversation is still shown.
-   */
-  readonly envelope: ReportEnvelope | null;
-  readonly folded: boolean;
-}
 
 /**
  * One web page artifact (ADR-0070 D4): metadata only (`g<pageId>` key; `p` is taken by `PromptItem`).
@@ -190,7 +172,7 @@ export interface PageItem {
 }
 
 /** An artifact as the Library lists it (#2733, ADR-0070 D4): a widget, report, or web page without transcript fold state. */
-export type ArtifactItem = (HostItem & { readonly key: WidgetItemId }) | Omit<ReportItem, 'folded'> | Omit<PageItem, 'folded'>;
+export type ArtifactItem = Omit<WidgetViewItem, 'folded'> | Omit<ReportViewItem, 'folded'> | Omit<PageItem, 'folded'>;
 
 /** One thread of a Bot's Library: its K8 id and title (null for `main`, which the renderer names), its artifacts newest first. */
 export interface LibraryThread {
@@ -205,10 +187,16 @@ export interface BotLibrary {
   readonly threads: readonly LibraryThread[];
 }
 
+/** A stored widget as the view places it: its anchor base and the item without its fold state. */
+export interface WidgetPlacement {
+  readonly anchor: number;
+  readonly item: Omit<WidgetViewItem, 'folded'>;
+}
+
 /** A stored report as the view places it: its anchor base and the item without its fold state. */
 export interface ReportPlacement {
   readonly anchor: number;
-  readonly item: Omit<ReportItem, 'folded'>;
+  readonly item: Omit<ReportViewItem, 'folded'>;
 }
 
 /** A stored web page artifact as the view places it: its anchor base and the item without its fold state. */
@@ -324,7 +312,7 @@ export interface ConversationSources {
   /** K8's questions whose Turn belongs to the Bot. */
   readonly questions: readonly Question[];
   /** The store's widgets of the Bot, in the order of their numeric ids. */
-  readonly widgets: readonly WidgetRecord[];
+  readonly widgets: readonly WidgetPlacement[];
   /** The store's reports of the Bot, in the order of their numeric ids. */
   readonly reports: readonly ReportPlacement[];
   /** The store's web page artifacts of this thread, in the order of their numeric ids. */
@@ -423,7 +411,7 @@ export function conversationItems(thread: ThreadSummary, sources: ConversationSo
   }
   // The sort is stable, so widgets at one anchor keep their numeric order.
   for (const { anchor, item } of sources.widgets) {
-    placed.push({ at: after(anchor) + ARTIFACT_SLOT.widget, item: { ...item, key: item.id, folded: anchor < epoch } });
+    placed.push({ at: after(anchor) + ARTIFACT_SLOT.widget, item: { ...item, folded: anchor < epoch } });
   }
   const replySeq = new Map<string, number>();
   for (const entry of sources.entries) if (entry.kind === 'reply') replySeq.set(entry.turnId, entry.seq);
@@ -461,7 +449,7 @@ export function conversationItems(thread: ThreadSummary, sources: ConversationSo
     thread,
     items: placed.sort((a, b) => a.at - b.at).map(row => row.item),
     artifacts: newestFirst([
-      ...sources.widgets.map(({ anchor, item }) => ({ anchor, key: item.id })),
+      ...sources.widgets.map(({ anchor, item }) => ({ anchor, key: item.key })),
       ...sources.reports.map(({ anchor, item }) => ({ anchor, key: item.key })),
       ...pages.map(({ anchor, item }) => ({ anchor, key: item.key })),
     ]).map(artifact => artifact.key),

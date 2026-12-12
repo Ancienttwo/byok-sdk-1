@@ -1,4 +1,6 @@
-This Host reads store schema 17, which adds Google and Microsoft OAuth accounts (`oauth_accounts`), Drive and OneDrive artifact metadata (`artifact_saves` with `rev`, `onedrive_root`, `onedrive_folders`), the Feishu and DingTalk artifact mappings, Notion page mappings, their Bot switches, and the `pages` and `page_versions` metadata tables for web page artifacts (ADR-0070). It refuses other store versions unchanged, including the v0.52.0 schema 15, pre-release schema 16 stores, and the `store-v2.sqlite` fixture.
+This Host reads schema 18. It converts pre-release schema 17 once and keeps the original as `<store>.schema17`. The migration tests cover stores with and without the topic decisions and files tables. A Notion or CLI save receipt with no saved revision blocks the conversion to protect the remote mapping.
+
+v0.52.0 schema 15, pre-release schema 16 and the `store-v2.sqlite` fixture are refused unchanged. For an explicit **Start fresh** (ADR-0057 D11), take a snapshot with the old app first. The action moves the original stores, including snapshots and permissions, aside. The new Host creates schema 18 directly. Keep the old app and its matching data for rollback.
 
 `store-v2.sqlite` was created by `HostStore` at `fa287bc6d` with Node 24.22.1 and the script below. It seeds two Bots, one with toolsets and one archived. The transcript has a retained Turn, a clear, a failed Turn and an unbound input. `close()` left no `-wal` or `-shm` file. SHA-256: `bd1945aa9da1a4b4b6eb1b12009e280ed8b5259adeb4040811e2281c3e0e400f`.
 

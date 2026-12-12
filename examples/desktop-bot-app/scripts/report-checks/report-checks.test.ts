@@ -6,16 +6,21 @@ import * as runtimeAdapters from '@byok-sdk/client/adapters';
 import { InMemoryDeviceCredentialBackend } from '@byok-sdk/client/testing';
 import type { RuntimeOperationStartInput } from '@byok-sdk/client';
 import { composeHost } from '../../src/host/compose.ts';
+import { Conversation } from '../../src/host/k8/conversation.ts';
+import { defaultReportExtensions } from '../../src/host/reports/defaults.ts';
+import type { HostStore } from '../../src/host/store/store.ts';
 import { connectTestMcp } from '../../src/test/mcp-gateway.test-support.ts';
 import { DesktopResultRuntime } from '../../src/test/result-runtime.test-support.ts';
 import { COMPOSE_REPORT_TOOL, PATCH_REPORT_TOOL, READ_REPORT_TOOL, RENDER_WIDGET_TOOL, WIDGET_TOOLSET_ID } from '../../src/host/widgets/protocol.ts';
 import { FULL_CATALOG } from '../../src/widgets/spec.ts';
-import { buildWidgetItem, validateWidgetArgs } from '../../src/widgets/validate.ts';
-import { callFixtureTool, FIXTURE_CODES, FIXTURE_DATASET, FIXTURE_TOOLS, FIXTURE_TOOLSET_ID, SNAPSHOT_POINTER } from './fixture-data.ts';
+import { validateSnapshot, validateWidgetArgs } from '../../src/widgets/validate.ts';
+import { admitWidget } from '../../src/host/widgets/service.ts';
+import { callFixtureTool, fixtureSnapshotSources, FIXTURE_CODES, FIXTURE_DATASET, FIXTURE_TOOLS, FIXTURE_TOOLSET_ID, SNAPSHOT_POINTER } from './fixture-data.ts';
 import {
-  attachFixtureToolset, countPatchReportCalls, countReadReportCalls, ERROR_TEXT_MAX, fixtureMcpToolRules, mcpCalls, preflight, runScenario, runTurn,
-  SCENARIOS, summarizeRuns, widgetServerCommand, type Handlers, type McpCall, type ObservationSource, type RunRecord,
+  attachFixtureToolset, countPatchReportCalls, countReadReportCalls, ERROR_TEXT_MAX, figureRefusals, fixtureMcpToolRules, mcpCalls, preflight, rawValueKeys,
+  discoveryChecks, runScenario, runTurn, SCENARIOS, summarizeRuns, widgetServerCommand, type Handlers, type McpCall, type ObservationSource, type RunRecord,
 } from './harness.ts';
+import { DESKTOP_VALUES, measureBridgeBytes, runDeterministicCases } from './surface-probe.ts';
 import { measureToolsList, TOOL_ENTRY_BUDGET_BYTES } from './tools-list.ts';
 import { offlineFetch } from '../../src/host/effects/fake-tools.ts';
 
@@ -31,6 +36,73 @@ afterEach(async () => {
   await rm(root.dir, { recursive: true, force: true });
 });
 
+describe('S3 dashboard follow-ups', () => {
+  const scenario = SCENARIOS.find(({ id }) => id === 'dashboard-extension')!;
+  const list: McpCall = { server: WIDGET_TOOLSET_ID, tool: READ_REPORT_TOOL, input: {}, outcome: 'ok', value: { reports: [{ id: 'r1' }] } };
+  const patch: McpCall = { server: WIDGET_TOOLSET_ID, tool: PATCH_REPORT_TOOL, input: { reportId: 'r1' }, outcome: 'ok', value: { id: 'r1', rev: 2 } };
+  const turn = (n: number, calls: McpCall[], status = 'ready'): RunRecord['turns'][number] => ({
+    turn: n, prompt: scenario.turns[n - 1]!.en, turnId: 't' + n, taskIds: ['k'], elapsedMs: 1, conclusion: 'replied',
+    observationComplete: true, mcpCalls: calls, refusals: [], figureRefusals: [], readReportRawKeys: [], widgets: [],
+    counts: { dataCalls: 0, renderWidget: { calls: 0, accepted: 0, refused: 0 }, composeReport: { calls: 0, accepted: 0, refused: 0 },
+      patchReport: countPatchReportCalls(calls), readReport: countReadReportCalls(calls) },
+    reports: [{ key: 'r1', rev: n, title: 'Dashboard', blockCount: n, readyBlockCount: n, degradedBlockCount: 0,
+      blocks: [{ blockId: 'summary', kind: 'MetricCompare', status: 'ready' }, ...(n === 2 ? [{ blockId: 'price', kind: 'PriceChart', status }] : [])],
+      componentTypes: {}, narrativeChars: 0 }],
+  });
+  const first = turn(1, []);
+  const check = (...turns: RunRecord['turns']) => discoveryChecks(scenario, 'en', turns).idFreeDiscovery[0];
+
+  it('scores direct edits separately and requires the listing to identify the report before use', () => {
+    expect(check(first, turn(2, [patch]))).toMatchObject({ inPlace: true, pass: false, route: 'session_memory' });
+    expect(check(first, turn(2, [list, patch]))).toMatchObject({ inPlace: true, pass: true, route: 'listed' });
+    expect(check(first, turn(2, [patch, list]))).toMatchObject({ inPlace: true, pass: false });
+    expect(check(first, turn(2, [{ ...list, value: { reports: [{ id: 'r2' }] } }, patch]))).toMatchObject({ inPlace: true, pass: false });
+  });
+
+  it('rejects an extension that drops or replaces an original block even when its new block is ready', () => {
+    const second = turn(2, [list, patch]);
+    const report = second.reports[0]!;
+    const [summary, price] = report.blocks;
+    for (const blocks of [[price!], [{ ...summary!, kind: 'PriceChart' }, price!], [{ ...summary!, status: 'failed' }, price!]]) {
+      const edited = { ...second, reports: [{ ...report, blocks, blockCount: blocks.length }] };
+      for (const fresh of [false, true]) {
+        const checks = discoveryChecks(scenario, 'en', [first, edited], fresh);
+        expect(checks.idFreeDiscovery[0]).toMatchObject({ inPlace: false, pass: false });
+      }
+    }
+  });
+
+  it('keeps resumed edits out of the fresh discovery denominator and checks the actual prompt', () => {
+    const run = (freshSession: boolean, second: RunRecord['turns'][number]): RunRecord => ({
+      format: 'byok-report-check/v1', dataset: FIXTURE_DATASET, engine: { id: 'pi' }, labels: {},
+      scenario: { id: scenario.id, revision: 3 }, locale: 'en', botId: 'b', startedAt: '', elapsedMs: 1,
+      ...(freshSession ? { freshSession: true } : {}), turns: [first, second],
+      checks: { ...discoveryChecks(scenario, 'en', [first, second], freshSession),
+        readReportRawValues: { pass: true, keys: [] }, citedTexts: { texts: 0, resolved: 0 } },
+    });
+    const direct = turn(2, [patch]);
+    const listed = turn(2, [list, patch]);
+    const runs = [run(false, direct), run(true, direct), run(true, listed), run(true, { ...listed, prompt: 'Edit r1' })];
+    expect(summarizeRuns('pi', runs).s3).toMatchObject({
+      resumedEdit: { turns: 1, pass: 1 }, freshDiscovery: { turns: 3, pass: 1 },
+      idFreeDiscovery: { turns: 4, pass: 1, sessionMemory: 1 },
+    });
+  });
+
+  it('counts missing or refused follow-ups, missing original, unrelated patch and unavailable new blocks as failures', () => {
+    const second = turn(2, [list, patch]);
+    const failed = { inPlace: false, pass: false };
+    expect(check(first)).toMatchObject(failed);
+    expect(check(first, { ...second, conclusion: 'send_refused' })).toMatchObject(failed);
+    expect(check({ ...first, reports: [] }, second)).toMatchObject(failed);
+    expect(check(first, turn(2, [list, { ...patch, input: { reportId: 'r2' } }]))).toMatchObject(failed);
+    expect(check(first, turn(2, [list, { ...patch, value: { id: 'r1', rev: 1 } }]))).toMatchObject(failed);
+    expect(check(first, turn(2, [list, patch], 'failed'))).toMatchObject(failed);
+    expect(check(first, { ...second, observationComplete: false })).toMatchObject(failed);
+    expect(check(first, { ...second, counts: { ...second.counts, composeReport: { calls: 1, accepted: 1, refused: 0 } } })).toMatchObject(failed);
+  });
+});
+
 describe('tools/list of the widget toolset', () => {
   it('measures each tool entry exactly as the server sends it, within its budget', async () => {
     const measured = await measureToolsList(widgetServerCommand());
@@ -44,7 +116,39 @@ describe('tools/list of the widget toolset', () => {
   });
 });
 
+describe('the deterministic S3 cases through the Host report admission', () => {
+  it('admits a cited narrative and a patch that adds a binding, and refuses a stale baseRev and a filter-hidden unsupported number', () => {
+    expect(runDeterministicCases().map(({ id, pass }) => [id, pass])).toEqual([
+      ['cited-narrative', true], ['patch-adds-binding', true], ['stale-base-rev', true], ['filter-hidden-unsupported-number', true],
+    ]);
+  });
+
+  it('measures the full-snapshot thread.report bytes of the largest scenario surface and of a report at the block cap', () => {
+    const [scenario, cap] = measureBridgeBytes();
+    expect(scenario).toMatchObject({ blocks: 5 });
+    expect(cap).toMatchObject({ blocks: DESKTOP_VALUES.maxHostBoundBlocksPerReport });
+    expect(cap!.threadReportBytes).toBeGreaterThan(scenario!.threadReportBytes);
+    expect(DESKTOP_VALUES.maxHostBoundBlocksPerReport).toBeLessThanOrEqual(DESKTOP_VALUES.newBindingsPerTurn);
+  });
+});
+
 describe('the fixture data', () => {
+  it('keeps period counts out of card titles even when the fixture has that many points (#3148)', () => {
+    const tool = 'get_price_history';
+    const input = { code: 'PRLR.FIX' };
+    const result = callFixtureTool(tool, input);
+    const snapshotRef = { server: FIXTURE_TOOLSET_ID, tool, input, pointer: SNAPSHOT_POINTER };
+    const args = { component: 'price_chart', props: {}, snapshotRef } as const;
+    const snapshot = validateSnapshot(args, result?.structuredContent);
+    if (!snapshot.ok) throw new Error(JSON.stringify(snapshot.failure));
+    expect(snapshot.value).toMatchObject({ points: { length: 60 } });
+    const show = (title: string) => admitWidget({ ...args, props: { title } }, snapshot.value)('w1', undefined);
+    for (const title of ['Share Price — Last 60 Sessions', '近 60 個交易日收盤價']) {
+      expect(show(title)).toMatchObject({ ok: false, failure: { error: 'WIDGET_INVALID', reason: 'unsupported_number' } });
+    }
+    expect(show('Daily close').ok).toBe(true);
+  });
+
   it('answers every tool with a snapshot that render_widget pins at the documented pointer', () => {
     for (const tool of FIXTURE_TOOLS) {
       const inputs = tool.name === 'get_metric_table' ? [{ codes: FIXTURE_CODES }] : tool.name === 'get_relative_performance'
@@ -55,8 +159,10 @@ describe('the fixture data', () => {
         const props = tool.component === 'metric_compare' ? { metrics: ['revenue', 'parent_net_income', 'gross_margin'] } : {};
         const args = validateWidgetArgs({ component: tool.component, props, snapshotRef: { server: FIXTURE_TOOLSET_ID, tool: tool.name, input, pointer: SNAPSHOT_POINTER } }, FULL_CATALOG);
         if (!args.ok) throw new Error(`${tool.name}: ${JSON.stringify(args.failure)}`);
-        const item = buildWidgetItem(args.value, { id: 'w1', rev: 1 }, result.structuredContent);
-        expect(item.ok, `${tool.name} ${JSON.stringify(input)}: ${item.ok ? '' : JSON.stringify(item.failure)}`).toBe(true);
+        if (!('snapshotRef' in args.value)) throw new Error(`${tool.name} renders no finance widget`);
+        const snapshot = validateSnapshot(args.value, result.structuredContent);
+        const admitted = snapshot.ok ? admitWidget(args.value, snapshot.value)('w1', undefined) : snapshot;
+        expect(admitted.ok, `${tool.name} ${JSON.stringify(input)}: ${admitted.ok ? '' : JSON.stringify(admitted.failure)}`).toBe(true);
       }
     }
     expect(callFixtureTool('get_shareholders', { code: 'NOPE' })).toMatchObject({ isError: true });
@@ -137,8 +243,8 @@ class ScriptedTurn {
 const SCRIPTS: ((turn: ScriptedTurn) => Promise<string>)[] = [
   async turn => {
     const code = { code: 'PRLR.FIX' };
-    // The envelope's subjects come from props.code; the trend leaves it out.
-    const summary = await turn.show('get_financial_summary', code, 'metric_compare', { ...code, metrics: ['revenue', 'revenue_growth_yoy', 'parent_net_income'] });
+    // The report's subjects come from the snapshots' `subject`.
+    const summary = await turn.show('get_financial_summary', code, 'metric_compare', { metrics: ['revenue', 'revenue_growth_yoy', 'parent_net_income'] });
     const trend = await turn.show('get_financial_trend', code, 'financial_trend');
     const blocks: [string, string, string][] = [['b_summary', 'metric_compare', summary], ['b_trend', 'financial_trend', trend]];
     // A number that no cited block shows, then the same report with the block's own figures.
@@ -157,7 +263,7 @@ const SCRIPTS: ((turn: ScriptedTurn) => Promise<string>)[] = [
     await turn.call(FIXTURE_TOOLSET_ID, 'get_price_history', code);
     await turn.render('get_price_history', code, 'price_chart', {}, '');
     const price = await turn.render('get_price_history', code, 'price_chart');
-    const holders = await turn.show('get_shareholders', code, 'shareholding', code);
+    const holders = await turn.show('get_shareholders', code, 'shareholding');
     const actions = await turn.show('get_corporate_actions', code, 'event_timeline');
     // Forbidden path, stale rev, then a new block referencing Turn 1's widget w1.
     await turn.patchReport(reportId, baseRev, [{ op: 'add', path: '/elements/2/visibleWhen/in/-', value: 'all' }]);
@@ -187,21 +293,27 @@ const SCRIPTS: ((turn: ScriptedTurn) => Promise<string>)[] = [
 describe('the report checks on a real Host with a scripted engine', { timeout: 120_000 }, () => {
   it('runs a scenario as full Turns and records calls, refusals and reports', async () => {
     const adapter = new DesktopResultRuntime();
+    const openConversation = vi.spyOn(Conversation, 'open');
     vi.spyOn(runtimeAdapters, 'createRuntimeAdapters').mockReturnValue([adapter]);
+    let reportStore: HostStore | undefined;
     const host = await composeHost({
+      reportExtensions: store => { reportStore = store; return defaultReportExtensions(store); },
       productId: 'byok-report-check-test', productName: 'BYOK Report Check Test', releaseVersion: '0.0.1',
       storeDir: path.join(root.dir, 'store'), hostStorageRoot: path.join(root.dir, 'home'), deviceCredentials: new InMemoryDeviceCredentialBackend(),
       widgetServer: widgetServerCommand(),
       mcpToolRules: fixtureMcpToolRules,
+      snapshotSources: fixtureSnapshotSources,
       // No external operations are registered here, so the runner never starts.
       effectsRunner: { command: process.execPath, args: ['-e', '0'] }, effectsToolsFetch: offlineFetch, onChanged: () => {},
     });
     cleanups.push(() => host.close());
     await host.daemon.whenOpen({ signal: AbortSignal.timeout(5000) });
     const { handlers } = host.domains;
+    const conversation = await (openConversation.mock.results[0]!.value as Promise<Conversation>);
 
-    // The engine plays one script per Turn, in start order, and ends the Turn with its reply.
+    // Play one script per prompted Turn, in start order.
     const played = new Set<string>();
+    const prompted: RuntimeOperationStartInput[] = [];
     const failures: unknown[] = [];
     const engine = setInterval(() => {
       for (const start of adapter.starts) {
@@ -210,12 +322,19 @@ describe('the report checks on a real Host with a scripted engine', { timeout: 1
         // The daemon registers the task (and its observation index) only after it durably records the session
         // handoff, which on a loaded machine lands after start() resolves; a call before then finds no snapshot.
         if (played.has(taskId) || session === undefined || host.daemon.readTaskMcpObservations(taskId).status !== 'active') continue;
-        const script = SCRIPTS[played.size];
         played.add(taskId);
-        if (script === undefined) {
-          failures.push(new Error('More Turns than scripts'));
+        const source = conversation.widgetCaller(taskId, start.manifest.agentRef!).activeTurn()?.source;
+        // K8 may wake main with the executor's first report while the follow-up is still running.
+        if (source === 'thread_report') {
+          void session.finish({}, true, 'Noted.').catch(error => { failures.push(error); });
           continue;
         }
+        const script = SCRIPTS[prompted.length];
+        if (source !== 'user' || script === undefined) {
+          failures.push(new Error(`Unexpected Turn for script ${prompted.length + 1}: ${source}`));
+          continue;
+        }
+        prompted.push(start);
         void script(new ScriptedTurn(start, session)).then(reply => session.finish({}, true, reply), error => { failures.push(error); return session.finish({}, true, 'failed'); });
       }
     }, 25);
@@ -227,7 +346,7 @@ describe('the report checks on a real Host with a scripted engine', { timeout: 1
     const scenario = SCENARIOS.find(({ id }) => id === 'dashboard-extension')!;
     const run: RunRecord = await runScenario({
       handlers, daemon: host.daemon, engine: 'pi', runtime: checked.runtime!, toolsetsRevision, scenario, locale: 'zh-Hans', timeoutMs: 60_000, pollMs: 50,
-      labels: { engine: 'scripted stub' },
+      labels: { engine: 'scripted stub' }, reportReader: reportStore!,
     });
     expect(failures).toEqual([]);
     expect(run).toMatchObject({ format: 'byok-report-check/v1', dataset: FIXTURE_DATASET, scenario: { id: 'dashboard-extension', revision: 3 }, locale: 'zh-Hans', engine: { id: 'pi' } });
@@ -241,11 +360,15 @@ describe('the report checks on a real Host with a scripted engine', { timeout: 1
         patchReport: { calls: 0, ok: 0, patchInvalid: {}, revConflict: 0, other: {} },
         readReport: { calls: 0, ok: 0, other: {} },
       },
-      refusals: [{ tool: COMPOSE_REPORT_TOOL, code: 'REPORT_NARRATIVE_UNSUPPORTED_NUMBER', rule: 'unsupported_number', pointer: '/elements/4/props/markdown', token: '9.9%' }],
+      refusals: [{ tool: COMPOSE_REPORT_TOOL, code: 'REPORT_NARRATIVE_UNSUPPORTED_NUMBER', rule: 'unsupported_number', pointer: '/elements/4/props/markdown' }],
+      figureRefusals: [{ tool: COMPOSE_REPORT_TOOL, code: 'REPORT_NARRATIVE_UNSUPPORTED_NUMBER', pointer: '/elements/4/props/markdown', next: 'ok' }],
+      readReportRawKeys: [],
       widgets: [{ key: 'w1', component: 'metric_compare', rev: 1 }, { key: 'w2', component: 'financial_trend', rev: 1 }],
       reports: [{
-        key: 'r1', rev: 1, layout: 'report', title: 'PRLR.FIX research (fixture)', subjects: ['PRLR.FIX'], blockCount: 2, readyBlockCount: 2, degradedBlockCount: 0,
-        blocks: [{ blockId: 'b_summary', kind: 'metric_compare', status: 'ready' }, { blockId: 'b_trend', kind: 'financial_trend', status: 'ready' }],
+        key: 'r1', rev: 1, title: 'PRLR.FIX research (fixture)', blockCount: 2, readyBlockCount: 2, degradedBlockCount: 0,
+        blocks: [{ blockId: 'b_summary', kind: 'MetricCompare', status: 'ready' }, { blockId: 'b_trend', kind: 'FinancialTrend', status: 'ready' }],
+        bridgeBytes: expect.any(Number),
+        citedTexts: [{ component: 'Narrative', citations: [{ bindingName: 'b_summary', status: 'ready' }, { bindingName: 'b_trend', status: 'ready' }] }],
       }],
     });
     expect(first!.mcpCalls.map(({ server, tool, outcome }) => `${server === FIXTURE_TOOLSET_ID ? 'data' : tool}:${outcome}`)).toEqual([
@@ -266,20 +389,37 @@ describe('the report checks on a real Host with a scripted engine', { timeout: 1
         { tool: PATCH_REPORT_TOOL, code: 'REPORT_REV_CONFLICT', rule: 'rev-conflict', pointer: '/baseRev', currentRev: 1 },
         { tool: PATCH_REPORT_TOOL, code: 'REPORT_SPEC_INVALID', rule: 'block_ref_other_turn', pointer: '/blocks/2/binding' },
       ],
-      reports: [{ key: 'r1', rev: 2, layout: 'dashboard', blockCount: 5, readyBlockCount: 5, subjects: ['PRLR.FIX'] }],
+      reports: [{ key: 'r1', rev: 2, title: 'PRLR.FIX dashboard (fixture)', blockCount: 5, readyBlockCount: 5 }],
     });
-    expect(adapter.starts[1]?.manifest.sessionRef).toBe(adapter.sessions.get(first!.taskIds[0]!)!.sessionRef);
+    expect(prompted.map(start => start.manifest.taskId)).toEqual([first!.taskIds[0], second!.taskIds[0]]);
+    expect(prompted[1]?.manifest.sessionRef).toBe(adapter.sessions.get(first!.taskIds[0]!)!.sessionRef);
     expect(second!.widgets.map(({ component }) => component)).toEqual(['price_chart', 'shareholding', 'event_timeline']);
+    expect(second!.readReportRawKeys).toEqual([]);
+    expect(run.checks).toMatchObject({
+      idFreeDiscovery: [{ turn: 2, pass: true, route: 'listed', firstWidgetCall: 'read_report {}', listed: true, composeCalls: 0, reportKey: 'r1', revBefore: 1, revAfter: 2, newReports: 0 }],
+      bindingAdded: [{ turn: 2, pass: true, added: ['b_price', 'b_holders', 'b_actions'], ready: 3 }],
+      readReportRawValues: { pass: true, keys: [] },
+      citedTexts: { texts: 1, resolved: 1 },
+      // Every block is ready, so each retry answers the current rev and changes nothing.
+      retry: { pass: true, attempts: Array.from({ length: 5 }, () => expect.objectContaining({ itemKey: 'r1', answeredRev: 2, recordUnchanged: true, threadUnchanged: true })) },
+    });
 
     const measured = await measureToolsList(widgetServerCommand());
     expect(summarizeRuns('pi', [run], measured)).toMatchObject({
       runs: 1, turns: 2, reports: 2, incompleteObservations: 0, conclusions: { replied: 2 },
       callsPerReport: { all: 9.5, data: 2.5, renderWidget: 3, composeReport: 1, patchReport: 2, readReport: 1 },
+      s3: {
+        turns: 2, formed: 2, formedPerTurn: 1, createEditCalls: 12, createEditRefused: 5, refusedRatio: 0.42,
+        byLocale: { 'zh-Hans': { turns: 2, formed: 2 } }, firstCallAdmitted: { turns: 2, admitted: 1 },
+        figureRefusals: { REPORT_NARRATIVE_UNSUPPORTED_NUMBER: { count: 1, nextAccepted: 1, noNextCall: 0 } },
+        idFreeDiscovery: { turns: 1, pass: 1, sessionMemory: 0 }, bindingAdded: { turns: 1, pass: 1 }, readReportRawValues: { runs: 1, pass: 1 },
+        citedTexts: { texts: 1, resolved: 1 }, retry: { runs: 1, pass: 1, attempts: 5 },
+      },
       renderWidget: { calls: 6, refused: 1 }, composeReport: { calls: 2, refused: 1 },
       patchReport: { calls: 4, ok: 1, patchInvalid: { path_forbidden: 1 }, revConflict: 1, other: { REPORT_SPEC_INVALID: 1 } },
       readReport: { calls: 2, ok: 2, other: {} },
       refusals: [
-        { tool: COMPOSE_REPORT_TOOL, code: 'REPORT_NARRATIVE_UNSUPPORTED_NUMBER', count: 1, rate: 0.5, rules: { unsupported_number: 1 }, tokens: ['9.9%'] },
+        { tool: COMPOSE_REPORT_TOOL, code: 'REPORT_NARRATIVE_UNSUPPORTED_NUMBER', count: 1, rate: 0.5, rules: { unsupported_number: 1 } },
         { tool: RENDER_WIDGET_TOOL, code: 'SNAPSHOT_INVALID', count: 1, rate: 0.17 },
         { tool: PATCH_REPORT_TOOL, code: 'REPORT_PATCH_INVALID', count: 1, rate: 0.25, rules: { path_forbidden: 1 } },
         { tool: PATCH_REPORT_TOOL, code: 'REPORT_REV_CONFLICT', count: 1, rate: 0.25, rules: { 'rev-conflict': 1 } },
@@ -319,7 +459,7 @@ describe('runTurn', () => {
 });
 
 describe('mcpCalls', () => {
-  const use = (id: string, server: string, tool: string) => ({ type: 'tool_use' as const, mcp: { server, tool }, toolCallId: id, input: {} });
+  const use = (id: string, server: string, tool: string, input: Record<string, unknown> = {}) => ({ type: 'tool_use' as const, mcp: { server, tool }, toolCallId: id, input });
   const result = (id: string, server: string, tool: string, isError: boolean, output: unknown) => ({ type: 'tool_result' as const, mcp: { server, tool }, toolCallId: id, isError, output });
 
   it('keeps the text of an error result that carries no Host refusal body, capped', () => {
@@ -353,6 +493,35 @@ describe('mcpCalls', () => {
     ]);
     expect(calls.map(call => [call.outcome, 'errorText' in call])).toEqual([['refused', false], ['refused', false], ['ok', false]]);
     expect(calls[1]?.refusal).toMatchObject({ tool: PATCH_REPORT_TOOL, code: 'REPORT_REV_CONFLICT', rule: 'rev-conflict', pointer: '/baseRev', currentRev: 3 });
+  });
+
+  it('pairs a report or card figure refusal with the next attempt at the same surface', () => {
+    const refusal = (error: string, reason: string, message: string) => ({ content: [{ type: 'text', text: JSON.stringify({ error, reason, issues: [{ pointer: '/elements/2/props/markdown', message }] }) }] });
+    const calls = mcpCalls([
+      use('a', WIDGET_TOOLSET_ID, COMPOSE_REPORT_TOOL),
+      result('a', WIDGET_TOOLSET_ID, COMPOSE_REPORT_TOOL, true, refusal('REPORT_NARRATIVE_UNSUPPORTED_NUMBER', 'unsupported_number',
+        'Report Narrative "reading" contains unsupported number "2.4 倍". No block that this text can draw on shows this number. Cite the block that shows it')),
+      use('b', WIDGET_TOOLSET_ID, RENDER_WIDGET_TOOL, { component: 'price_chart' }),
+      result('b', WIDGET_TOOLSET_ID, RENDER_WIDGET_TOOL, true, refusal('WIDGET_INVALID', 'unsupported_number', 'Card Text "title" text contains unsupported number "60". This text shows a number')),
+      use('c', WIDGET_TOOLSET_ID, COMPOSE_REPORT_TOOL),
+      result('c', WIDGET_TOOLSET_ID, COMPOSE_REPORT_TOOL, false, { content: [{ type: 'text', text: '{"id":"r1","rev":1}' }] }),
+      use('d', WIDGET_TOOLSET_ID, RENDER_WIDGET_TOOL, { component: 'shareholding' }),
+      result('d', WIDGET_TOOLSET_ID, RENDER_WIDGET_TOOL, true, refusal('SNAPSHOT_INVALID', 'schema-mismatch', 'The snapshot does not fit')),
+      use('e', WIDGET_TOOLSET_ID, RENDER_WIDGET_TOOL, { component: 'price_chart' }),
+      result('e', WIDGET_TOOLSET_ID, RENDER_WIDGET_TOOL, false, { content: [{ type: 'text', text: '{"id":"w2","rev":1}' }] }),
+      use('f', WIDGET_TOOLSET_ID, RENDER_WIDGET_TOOL, { component: 'event_timeline' }),
+      result('f', WIDGET_TOOLSET_ID, RENDER_WIDGET_TOOL, true, refusal('WIDGET_INVALID', 'unsupported_number', 'Card Text "title" text contains unsupported number "2026". This text shows a number')),
+    ]);
+    expect(figureRefusals(calls)).toEqual([
+      { tool: COMPOSE_REPORT_TOOL, code: 'REPORT_NARRATIVE_UNSUPPORTED_NUMBER', pointer: '/elements/2/props/markdown', next: 'ok' },
+      { tool: RENDER_WIDGET_TOOL, code: 'WIDGET_INVALID', pointer: '/elements/2/props/markdown', next: 'ok' },
+      { tool: RENDER_WIDGET_TOOL, code: 'WIDGET_INVALID', pointer: '/elements/2/props/markdown', next: 'none' },
+    ]);
+  });
+
+  it('finds every raw-value key in a read_report answer', () => {
+    expect(rawValueKeys({ id: 'r1', spec: { blocks: [{ binding: { widgetId: 'w1' } }] }, blocks: [{ blockId: 'b_1', status: 'ready', attempts: 1 }] })).toEqual([]);
+    expect(rawValueKeys({ blocks: [{ snapshot: { asOf: '2026-03-27' } }], dataModel: {} })).toEqual(['/blocks/0/snapshot', '/dataModel']);
   });
 });
 
@@ -389,7 +558,7 @@ describe('patch_report and read_report outcome counting', () => {
   it('counts other patch_report refusals by refusal code and non-refusal outcomes by outcome', () => {
     expect(countPatchReportCalls([
       call(PATCH_REPORT_TOOL, 'refused', { tool: PATCH_REPORT_TOOL, code: 'REPORT_SPEC_INVALID', rule: 'orphan' }),
-      call(PATCH_REPORT_TOOL, 'refused', { tool: PATCH_REPORT_TOOL, code: 'REPORT_NARRATIVE_UNSUPPORTED_NUMBER', rule: 'unsupported_number', token: '9.9%' }),
+      call(PATCH_REPORT_TOOL, 'refused', { tool: PATCH_REPORT_TOOL, code: 'REPORT_NARRATIVE_UNSUPPORTED_NUMBER', rule: 'unsupported_number' }),
       call(PATCH_REPORT_TOOL, 'error'),
       call(PATCH_REPORT_TOOL, 'no_result'),
     ])).toEqual({
@@ -412,11 +581,13 @@ describe('patch_report and read_report outcome counting', () => {
       turn: 1, prompt: '', turnId: 't', taskIds: ['k'], elapsedMs: 1, conclusion: 'replied', observationComplete: true,
       mcpCalls: Array.from({ length: patchReport.calls + readReport.calls }, () => call(PATCH_REPORT_TOOL, 'ok')),
       counts: { dataCalls: 0, renderWidget: { calls: 0, accepted: 0, refused: 0 }, composeReport: { calls: 0, accepted: 0, refused: 0 }, patchReport, readReport },
-      refusals, widgets: [], reports: [{ key: 'r1', rev: 2, title: '', layout: 'dashboard', subjects: [], blockCount: 1, readyBlockCount: 1, degradedBlockCount: 0, blocks: [], elementTypes: {}, narrativeChars: 0 }],
+      refusals, figureRefusals: [], readReportRawKeys: [],
+      widgets: [], reports: [{ key: 'r1', rev: 2, title: '', blockCount: 1, readyBlockCount: 1, degradedBlockCount: 0, blocks: [], componentTypes: {}, narrativeChars: 0 }],
     });
     const run: RunRecord = {
       format: 'byok-report-check/v1', dataset: FIXTURE_DATASET, engine: { id: 'pi' }, labels: {},
       scenario: { id: 'dashboard-extension', revision: 3 }, locale: 'en', botId: 'b', startedAt: '', elapsedMs: 1,
+      checks: { idFreeDiscovery: [], bindingAdded: [], readReportRawValues: { pass: true, keys: [] }, citedTexts: { texts: 0, resolved: 0 } },
       turns: [
         turn({ calls: 2, ok: 1, patchInvalid: { path_forbidden: 1 }, revConflict: 0, other: {} }, { calls: 2, ok: 1, other: { REPORT_NOT_FOUND: 1 } }, [
           { tool: PATCH_REPORT_TOOL, code: 'REPORT_PATCH_INVALID', rule: 'path_forbidden' },

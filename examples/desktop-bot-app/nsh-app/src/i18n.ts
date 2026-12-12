@@ -127,6 +127,14 @@ export function t(key: string, args?: Record<string, string>): string {
     : text;
 }
 
+/** A brand can translate any product row by id. Undeclared keys keep the Host's display text. */
+export function productToolsetText(id: string, field: "label" | "description", fallback: string): string {
+  const locale = appLocale();
+  const key = `productToolset.${id}.${field}`;
+  const text = lookup(key, { locale });
+  return text === `${locale}.${key}` ? fallback : text;
+}
+
 /**
  * The text of `key.one` for a count of 1, else of `key.other`, its `%{count}` the formatted count. NSH ships no
  * `Intl.PluralRules` (its `website/modules/globals.md`); the app's languages need only these two forms (CLDR: English

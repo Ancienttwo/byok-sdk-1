@@ -192,7 +192,7 @@ appliesTo:
   - 每个 Bot 各有自己的性格、职责与线程；Main Bot 不是其他 Bot 的上级，只多一项在 owner 权限的 `main` Turn 下记录 `team_note` 的权限，不直接新建、修改或删除其他 Bot（Bot 创建改由执行者线程的确认卡经 owner 确认后由 Host 写入，见 [#3021](https://github.com/aimpact-inc/byok-sdk/issues/3021)）。不另设「默认 Bot」字段。
   - 首次运行时 Host 创建的唯一初始 Bot 叫 **Captain**，它就是 Main Bot（配通用协调者 persona；名字可由用户修改），其余 Bot 由用户自行定义。
 
-**D11. owner API、版本与无迁移器。**
+**D11. owner API、版本与升级。**
 
 - `BotCollaboration` 线程相关方法：
   - `openThread(botId, { requestId, title, provider? })`：按 `requestId` 幂等建 `owner` 线程，不插 Turn；首条消息同样经 `input(..., { threadId })` 进入 K8；
@@ -202,12 +202,12 @@ appliesTo:
   - `renameThread(threadId, title)`：非 `main` 线程改名；
   - `markThreadViewed(threadId)`：记下当前账本提交序号；
   - `forward(messageRef, { botId, threadId, note? })`：`threadId` 必填。
-- 版本与发布（所有包在同一个 train 发布，全部不写迁移器，打开旧格式一律 fail-closed 拒绝并提示新建）：
+- 各包随同一版本发布。旧 K8 账本、托管库和切换导出格式一律拒读。桌面库的一次性转换仅适用于下列预发布格式。
   - outcome 合约：`bot-turn-outcome.v4`；
   - K8 账本格式：`K8_FORMAT = 11`（[#3021](https://github.com/aimpact-inc/byok-sdk/issues/3021) 移除 Main Bot 直接管理 Bot 的 outcome 动作）；
   - 托管示例存储：`STORE_VERSION = 10`；
   - owner 切换导出：`SWITCH_EXPORT_VERSION = 6`（仅接受版本 6）；
-  - 桌面端 store schema 为 `SCHEMA_VERSION = 13`，bridge 版本为 `BRIDGE_VERSION = 23`。
+  - 桌面端 [#3163](https://github.com/aimpact-inc/byok-sdk/issues/3163) 统一为 `SCHEMA_VERSION = 18` 和 `BRIDGE_VERSION = 31`。只有预发布格式 17 按 [ADR-0068 D7](ADR-0068-gen-ui-a2ui.md#d7-host-store) 转换。更早的库（包括 0.52.0 的 15）拒读。用户可用旧版保留快照，确认 Start fresh 后把原目录移到一旁，新建库与账本，重新配对并授权。需要继续使用原数据的用户保留原版与原库。
 - `check:api-surface`、`check:version-authority`、`check:upgrade-manifest` 必须通过；升级清单写明旧格式账本与存储需新建。
 
 **D12. 对下游的限制、保护的不变量与合规做法。**
@@ -249,7 +249,7 @@ appliesTo:
 **无兼容路径。**
 
 - 只支持 `bot-turn-outcome.v4`，daemon 对未知 `bot-turn-outcome.*` 合约名在 claim 前拒绝（D5）。
-- `K8_FORMAT = 11`、托管 `STORE_VERSION = 10`、`SWITCH_EXPORT_VERSION = 6` 与桌面端存储均不写迁移器，旧格式 fail-closed 拒绝（D11）。
+- `K8_FORMAT = 11`、托管 `STORE_VERSION = 10`、`SWITCH_EXPORT_VERSION = 6` 均拒绝旧格式。桌面端只在升级时转换格式 17，运行时只写格式 18（D11）。
 - 输入与转发一律显式携带 `threadId`，不设隐式缺省路由；不设「单对话模式」开关；IM 渠道不发逐 Turn 线程通知；执行者线程一律并行执行，默认自主度为 `auto`。
 
 **第一性原理。** 用户要在一个 Bot 内同时推进多件任务且互不串线，同时保持人格与长期记忆统一。最小且自洽的架构是：一个 Bot 仍对应一个 Agent home 和唯一 writer（协调者 `main`），所有任务线程作为 `memory-reader` 在各自固定 run 目录里并行执行并跨 Turn 续接，通过星形双向信箱与 `main` 汇总和路由，由 K8 统一掌控单线程单活、并发槽位、状态计算与生命周期。

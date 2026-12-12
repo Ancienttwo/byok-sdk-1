@@ -99,7 +99,7 @@
   {
     "id": "desktop-host-v16-fresh-store",
     "impact": "breaking",
-    "summary": "The desktop Host PR delivers store schema 16. Start with a fresh store and retain the previous store for rollback.",
+    "summary": "Upgrading from 0.52.0 requires a fresh desktop Host store (schema 18). Retain the original stores for rollback.",
     "migration": "docs/releases/next/remove-rooms.md#remove-sdk-group-chat-execution-and-local-team-relay",
     "items": [
       "behavior:desktop-host-v16-fresh-store"

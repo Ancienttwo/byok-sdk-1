@@ -11,6 +11,10 @@ appliesTo:
 
 The owner approved the first slice in [#3063](https://github.com/aimpact-inc/byok-sdk/issues/3063) on 2026-12-11.
 
+**Composition, 2026-12-12 · [ADR-0088](ADR-0088-sdk-capability-extensions.md).** Market data is a domain extension. The reference desktop selects it by default through [the product toolset declaration](../../examples/desktop-bot-app/src/host/market-data/mcp-server.ts). An owner can deselect it for one Bot. Initial selection preserves existing choices when all 16 slots are taken. A Host with no finance use case can omit the toolset without changing Agent execution. When a product needs financial evidence it must retain the same-task binding below.
+
+**Product selection and Bot selection ([#3164](https://github.com/aimpact-inc/byok-sdk/issues/3164)).** The [reference extension](../../examples/desktop-bot-app/extensions/host.ts) supplies the toolset, the command that serves it and the trusted snapshot sources. A Bot may opt out without affecting other Bots. A product may omit the extension altogether. After withdrawal ordinary work can still run on a previously seeded store. The Host remembers that the default was already applied and does not silently enable it again. User-defined toolsets do not acquire the withdrawn product's evidence binding.
+
 `@byok-sdk/market-data` owns the argument schemas, tool execution, normalized
 market results, and finance snapshot projections. It uses `stock-sdk` 2.5.0
 for public quotes, bars, search, and fund data. `@aimpact-inc/fin-ui-spec` owns

@@ -83,8 +83,6 @@ export {
   setBotSettingsSection,
   setOnboardingHeld,
   setOverviewBotFilter,
-  setReportFilter,
-  setReportTab,
   setWidgetDetailTab,
   settingsToolset,
   showDocTab,
@@ -152,6 +150,7 @@ export {
 
 export {
   actOnItem,
+  submitAction,
   cancelCard,
   cancelTurn,
   claimArtifactFocus,
@@ -169,10 +168,6 @@ export {
   renameThread,
   reopenThread,
   reviewThread,
-  reportBlockRetry,
-  reportPayloadOf,
-  reportRead,
-  requestReport,
   retryReportBlock,
   selectedCancellable,
   sendMessage,
@@ -185,9 +180,6 @@ export {
   widgetDetailItem,
   type ArtifactPlace,
   type ArtifactTarget,
-  type KeyedReportRead,
-  type ReportBlockRetry,
-  type ReportReadKey,
 } from "./store/threads.ts";
 
 export {

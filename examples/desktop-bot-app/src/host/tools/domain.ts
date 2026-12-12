@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { buildRuntimeEnvironment } from '@byok-sdk/client';
 import { z } from 'zod';
+import brand from '../../../brand.config.ts';
 import type { ToolsMethods } from '../../bridge/domains/tools.ts';
 import { BridgeError } from '../../bridge/protocol.ts';
 import type { HostContext, HostDomain } from '../domains.ts';
@@ -336,6 +337,13 @@ export function toolsDomain(
   };
 }
 
+export function productCatalog(excluded: readonly string[] = []): readonly CatalogEntry[] {
+  return CATALOG.filter(entry => !excluded.includes(entry.id));
+}
+
 export async function createToolsDomain(context: HostContext): Promise<HostDomain<ToolsMethods>> {
-  return toolsDomain(context, { catalogRoot: path.join(catalogToolsRoot(context.hostStorageRoot), 'catalog') });
+  return toolsDomain(context, {
+    catalogRoot: path.join(catalogToolsRoot(context.hostStorageRoot), 'catalog'),
+    entries: productCatalog(brand.excludedCatalogSkills),
+  });
 }

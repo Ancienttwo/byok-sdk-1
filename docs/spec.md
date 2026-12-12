@@ -6,6 +6,21 @@ Describe the product intent, users, workflows, acceptance scenarios, and constra
 
 [Product direction and work entry points (Chinese, with an English summary)](product-direction.zh-CN.md) covers AiphaBee-first validation, low-interruption Bot collaboration and future public apps. Roadmap items do not change current contracts.
 
+## Host ownership and execution topology
+
+[ADR-0088 D5](adr/ADR-0088-sdk-capability-extensions.md#d5-personal-host-与-saas-host)
+defines two ways to operate the same SDK. A user manages a **Personal Host**.
+A provider manages a **SaaS Host** for its tenants. They share execution
+semantics and extension contracts. Each retains its own state and grants.
+One Host owns scheduling and recovery for a given piece of work. The SDK
+execution record remains authoritative for each task's terminal state.
+
+[Topology L and Topology H](host-execution-core.md#1-ownership-and-topology)
+describe where coordination runs. A hosted service can dispatch to a device
+daemon without a Personal Host. Connecting a product client to a user's
+desktop Host leaves that Host in charge. These terms introduce no wire field,
+new distribution, or automatic transfer of work between Hosts.
+
 ## Device-local market data in Desktop Bot
 
 Desktop Bot offers Market data by default in each Bot's Tools settings. An
@@ -4110,46 +4125,79 @@ remain host deployment responsibilities.
 
 ## Host extension seams without a plugin API (#1846)
 
-A Host extends a device with declarations the SDK already has. There is no
-plugin runtime, no composition function and no plugin-side lifecycle hook: the
-decision and its reasoning are on #1846, and this section names the seams and
-the one recipe that ties them together. The skill seam per runtime is in the
+This section describes the current SDK. [#1846](https://github.com/aimpact-inc/byok-sdk/issues/1846)
+deferred a public composition API until another Host needed it.
+[ADR-0088](adr/ADR-0088-sdk-capability-extensions.md) reopens composition for
+the desktop reference and AiphaBee and sets the direction for an extension
+toolkit. The [staged plan](product-direction.zh-CN.md#s7-社区扩展) adds no
+shipped API. Today the Host composes its own declarations. The SDK exposes
+no general plugin loader, composition function or plugin lifecycle hook.
+The skill seam per runtime is in the
 [adapter capability document](adapter-capabilities.md#host-provided-skills-by-runtime-1846).
 
-**The seams that exist.** Four, all Host-declared before the daemon starts:
+**Desktop composition today.** The example starts with a product-owned
+[`extensions/host.ts`](../examples/desktop-bot-app/extensions/host.ts). Its
+[launcher](../examples/desktop-bot-app/src/host/launch.ts) checks built-in
+commands before custom argv roles. Only an empty argument list starts the
+supervisor. An unclaimed command exits with status 1. A product can provide static composition
+fields or a `createExtensions` factory. The reference product supplies its
+market-data declaration, stdio role and trusted widget sources together.
+A fork can omit all three by exporting an empty object. On startup a
+withdrawn product default is detached from active Bot choices before new
+work is scheduled. A previous opt-out survives restarts. Missing user
+tools still go through normal admission. An offer that already requires a
+specific toolset cannot substitute another one. See [#3164](https://github.com/aimpact-inc/byok-sdk/issues/3164).
 
-- Runtime adapters: `createDaemonWithAdapters(config, adapters, overrides)`
-  (`packages/client/src/daemon/create-daemon.ts:854`) takes Host-built
-  `RuntimeAdapter` instances, and `createRuntimeAdapters` builds the SDK ones
-  from the same options. The list is fixed at construction, and
-  `injectedAdapterConfigConflicts` refuses `DaemonConfig.codexSandbox`,
-  `DaemonConfig.runtimeEnvironment` and `DaemonConfig.runtimes` on that path,
-  because each of them configures an adapter that `createDaemon` builds.
-- MCP toolsets: `DaemonConfig.mcpToolsets`
-  (`packages/client/src/daemon/create-daemon.ts:357`), a
-  `Record<string, McpToolsetConfig>` of stdio servers or embedded connection references.
-- Approvals: the optional `approveTools` on a user stdio server
-  (`packages/client/src/types.ts:203`).
+**Desktop packaging.** The product excludes bundled skills in
+[`brand.config.ts`](../examples/desktop-bot-app/brand.config.ts) and lists
+private workspace packages and Rust Wasm inputs in the desktop
+[packaging configuration](../examples/desktop-bot-app/extensions/packaging.mjs)
+as described in [the fork guide](../examples/desktop-bot-app/FORKING.md).
+This configuration is reviewed at build time. It grants no task permission.
+
+**Host and device responsibilities.** Toolset IDs in a task identify
+requirements. They do not install a CLI, provide credentials or supply a
+renderer. A hosted service can request a configured device capability.
+The desktop example's embedded bindings stay local. See
+[ADR-0088 D6](adr/ADR-0088-sdk-capability-extensions.md#d6-声明授权和执行分开)
+for how extensions describe these dependencies.
+
+**Current device configuration.** The Host assembles the initial configuration
+before the daemon starts. Runtime adapters stay fixed. User toolsets and
+Skills have their own reload operations.
+
+- Runtime adapters: [`createDaemonWithAdapters`](../packages/client/src/daemon/create-daemon.ts)
+  takes Host-built `RuntimeAdapter` instances. Use `createRuntimeAdapters`
+  to construct bundled adapters. Configure injected adapters directly.
+  [`injectedAdapterConfigConflicts`](../packages/client/src/daemon/create-daemon/support.ts)
+  rejects `codexSandbox`, `runtimeEnvironment`, `runtimeInstallRoot` and
+  `runtimes` in the daemon config on that path.
+- MCP toolsets: [client types](../packages/client/src/types.ts) distinguish
+  `DaemonConfig.mcpToolsets` (user stdio servers or embedded connection
+  references) from `hostReservedToolsets` (embedded Host definitions for
+  stdio or Streamable HTTP). Connected user tools follow
+  [ADR-0081](adr/ADR-0081-connected-user-toolsets.md).
+- Skills: `DaemonConfig.skills` supplies the library. `requiredSkills`
+  selects from it on supported offers.
+- Approvals: the optional `approveTools` on a user stdio server.
 - Tool authorization: `DaemonConfig.toolAuthorization`, the
   `ToolAuthorizationPolicy` of `auto` and `all` with rules (see
   [Tool authorization](#tool-authorization-auto-and-all-1061)).
 
 The capability set a device advertises is derived from those, never authored.
-`computeCapabilities` (`packages/client/src/daemon/create-daemon/support.ts:169`)
+[`computeCapabilities`](../packages/client/src/daemon/create-daemon/support.ts)
 advertises `toolset-selection` only when some adapter's
 `descriptor.capabilities.mcpToolsets` is `true`.
 It advertises `extended-toolset-selection` when toolset projection or remote
 input preparation is available.
 `conn.hello.configuredToolsets` and the presence `configuredToolsets` read
-`toolsetRegistry.snapshot().configuredToolsets` when the message is sent
-(`create-daemon/start-connection.ts:40`, `create-daemon/presence.ts:159`), and
-a task that names `requiredToolsets` is admitted only on an adapter whose
-descriptor declares `mcpToolsets`
-(`task-runner/support.ts:406`, `unmetRequirements`). A Host writes
-no capability string of its own.
+`toolsetRegistry.snapshot().configuredToolsets` when the message is sent.
+[`unmetRequirements`](../packages/client/src/daemon/task-runner/support.ts)
+requires an adapter with `mcpToolsets` for offers naming `requiredToolsets`.
 
-**One declaration per product toolset.** A Host declares each product toolset
-once, as `{ id, server, mcp, approveTools }`, and projects the fields:
+**One declaration per toolset.** For a simple Host-managed stdio toolset in
+the user registry, the Host can project `{ id, server, mcp, approveTools }`
+as follows:
 
 | Field | Projected to |
 | --- | --- |
@@ -4158,15 +4206,23 @@ once, as `{ id, server, mcp, approveTools }`, and projects the fields:
 | `mcp` | that server's `command` and `args` |
 | `approveTools` | that server's `approveTools` |
 
-`id` must satisfy `ToolsetIdSchema` (`packages/protocol/src/messages.ts:207`).
+The desktop product path uses [`ProductReservedToolsetSpec`](../examples/desktop-bot-app/src/host/permissions/types.ts)
+and [`productToolsetPolicy`](../examples/desktop-bot-app/src/host/permissions/product-toolsets.ts)
+to derive reserved definitions, mandatory IDs, selectable rows, initial
+selections and per-tool defaults. [ADR-0065 D4](adr/ADR-0065-desktop-bridge-domains-connect-usage-permissions.md)
+separates selection from authorization. Only the reviewed product path
+classifies the tools on its declared list as reads. Do not infer read access
+from a user tool description or copy product grants to a user connection.
+
+`id` must satisfy [`ToolsetIdSchema`](../packages/protocol/src/messages-common.ts).
 `server` is stricter than `id`: it must also be expressible as a runtime MCP
 server name (1-64 of `A-Z a-z 0-9 _ -`, not starting with `-`) and must not be
-an SDK-reserved name (`packages/client/src/daemon/toolset-registry.ts:164`).
+an SDK-reserved name.
 `command` must be an absolute path: `mcp_toolset_command_not_absolute` and
 `mcp_toolset_command_option_like` are raised when the registry is built or
-reloaded (`packages/client/src/daemon/toolset-registry.ts:99`), so a relative
-command name never reaches admission or a runtime `start()`. A server accepts
-only `command`, `args`, `approveTools` and `taskContext` (`toolset-registry.ts`).
+reloaded, so a relative command name never reaches admission or a runtime
+`start()`. For user stdio servers the [registry](../packages/client/src/daemon/toolset-registry.ts)
+accepts only `command`, `args`, `approveTools` and `taskContext`.
 For K8 Bots, tool execution permissions are governed by the single per-tool
 `allow` / `ask` / `deny` policy in Host (see
 [K8 per-tool permissions, default external tools, and native CLI authentication](#k8-per-tool-permissions-default-external-tools-and-native-cli-authentication-adr-058)),
@@ -4185,48 +4241,38 @@ non-read on read-only offers), `approveTools` entries become Host rules
 not supplied, and unclassified tools follow the Host's `onAsk` policy (ADR-058 D1, ADR-065 D4a–D4b). Codex
 checks the CLI version during admission for an offer carrying toolsets.
 
-**A CLI tool is an MCP stdio toolset.** The wire carries a logical id and
-nothing else, and the daemon starts a toolset server as one stdio child with
-`command` and `args`. A CLI tool therefore reaches a task exactly as an SDK
-connector does: a Host-written stdio MCP server whose `command` is that CLI.
-There is no second shape and no per-runtime CLI option to add. The daemon
+**CLI-backed capabilities.** A CLI exposed as a task MCP tool must speak MCP
+over stdio or sit behind a server that does. The offer names the logical
+toolset ID. The device owns the server's `command` and `args`. A Host can
+also use a vendor CLI internally for a connector operation such as
+[saving a report](adr/ADR-0077-desktop-feishu-dingtalk-cli-connectors.md).
+That operation needs no new wire field or general shell tool. The existing
+[Cloudflare CLI integration](adr/ADR-0058-external-effect-tools.md) has its
+own provisioning and Skill contract. The daemon
 appends a context path as the last argument only for host toolset servers
 that declare `taskContext: true` (see [Task-scoped tool
 authority](#task-scoped-tool-authority-byok-task-assertion-v1)).
 
-**Task category is a Host-side rule.** An offer carries `requiredToolsets` and
-no category: `OFFER_FIELDS` (`packages/protocol/src/messages.ts:447`) lists
-every optional offer field, and both offer branches are `.strict()`
-(`messages.ts:572`), so a category would be a wire addition with no consumer.
-A Host that needs "this task category may use these toolsets" collapses it
-into one local function that sets `requiredToolsets` before it sends the
-offer. The device already declines an id it has no definition for, before
-claim, with `required MCP toolset "<id>" is not configured on this device`
-(`task-runner/mcp-contexts.ts:200`, reached from `admitOfferLimits` in
-`task-runner/offer-admission.ts:177`), so a category label from the same
-sender as `requiredToolsets` adds no integrity the SDK owner could check; the
-SDK keeps a gate only for an invariant it owns (`docs/security.md`).
+**Task category is a Host-side rule.** The Host maps its task categories to
+`requiredToolsets` before sending an [offer](../packages/protocol/src/messages-task-offer.ts).
+The [device](../packages/client/src/daemon/task-runner/mcp-contexts.ts) declines
+an unknown ID before claim with `required MCP toolset "<id>" is not configured on this device`.
+Sending an additional category from the same Host would provide no
+independent evidence for the device to check.
 
-**"No hot reload" and `reloadMcpToolsets`.** The #1846 boundary is that a
-Host's declarations compose before the daemon starts, with no runtime install
-and no terminal user choosing them. The SDK does move one thing at runtime,
-and it is narrower than that boundary, not an exception to it.
-`Daemon.reloadMcpToolsets`
-(`packages/client/src/daemon/create-daemon/operations.ts:30`) and the control
-socket's `toolsets.reload` (`create-daemon/control-methods.ts:223`), which
-`byok-agent toolsets reload --config <path>` drives
-(`packages/client/src/bin/commands/toolsets.ts`), replace the complete
-device-local registry by expected-revision compare-and-swap
-(`packages/client/src/daemon/toolset-registry.ts:281`). What moves is the data
-behind logical ids: an already-admitted task keeps its sealed projection,
-later offers, presence heartbeats and the next `conn.hello` read the current
-ids, a same-content reload is a no-op at the same `sha256:` revision, and a
-stale or invalid reload leaves the snapshot unchanged. What cannot move is
-every adapter fact the boundary is about: the adapter list, every adapter
-option and therefore `computeCapabilities` are fixed at construction, so a
-reload can neither add a runtime nor make `toolset-selection` appear, and it
-is driven by the operator's own config, never by a terminal user choosing a
-program.
+**Configuration reload and `reloadMcpToolsets`.** The Host constructs the
+adapter list and reserved toolsets before daemon startup. Users may configure
+supported tools through the Host. Changing the user registry does not
+install a new adapter or run a general plugin loader.
+[`Daemon.reloadMcpToolsets`](../packages/client/src/daemon/create-daemon/operations.ts)
+and the control socket's `toolsets.reload` (via
+[`byok-agent toolsets reload --config <path>`](../packages/client/src/bin/commands/toolsets.ts))
+replace the user registry by expected-revision compare-and-swap. Later offers,
+presence heartbeats and the next `conn.hello` read the current IDs. Identical
+content keeps the same `sha256:` revision. A stale or invalid reload leaves
+the snapshot unchanged. Admitted tasks retain their sealed projections.
+[Revoking a connection](adr/ADR-0081-connected-user-toolsets.md) still
+terminates use of that binding.
 
 ## Durable Agent homes
 
@@ -6521,7 +6567,12 @@ reports, `dynamic_report.v1`. It is the only definition: Hosts import the
 subpath and keep no copy or re-export. It depends only on zod, knows no
 component, product or field name, and imports no other protocol module.
 [ADR-056](adr/ADR-0056-desktop-dynamic-reports.md) records the rationale and
-how the desktop app uses it.
+how the desktop app uses it. Since #2975 the admitted surface, its number and
+text checks, block attempts and retries, and the summary envelope belong to
+gen-ui's Host entry (`@aimpact-inc/gen-ui-host`,
+[ADR-068](adr/ADR-0068-gen-ui-a2ui.md)); L1 keeps the spec, its structural
+validator, the patch operations and the translation of a spec into an A2UI
+report surface.
 
 **What L1 defines.**
 
@@ -6530,7 +6581,8 @@ how the desktop app uses it.
   containers `report_root`, `section`, `grid`, `tabs` and `tab_panel`, and the
   leaves `narrative`, `callout` (markdown with `citations` of block ids) and
   `data_block` (mounts one `blockId`), and the `filter_bar` leaf. Every object
-  is closed.
+  is closed. A `blockId` that two `data_block`s mount is refused as
+  `duplicate_block_id`.
 - Filters (#2798): at most one `filter_bar`, a direct child of the root, holds
   1 to 3 filters `{ id, label, options (2 to 8 { value, label }), defaultValue }`.
   `section`, `grid`, `tabs`, `narrative`, `callout` and `data_block` may take
@@ -6539,125 +6591,67 @@ how the desktop app uses it.
   the validator and every reader). A reader starts from
   `defaultReportFilterSelection`, filters on its own and never tells the Host;
   a hidden element keeps its blocks. No combination of filter values may leave
-  a shown container without a shown child (`filter_empty_container`). Filter
-  and option labels are checked for numbers as headings are.
+  a shown container without a shown child (`filter_empty_container`).
 - Blocks: `{ blockId, kind, binding }`. `blockId` matches `b_[a-z0-9_]{1,46}`
   and is fixed once the report is accepted. `kind` and `binding` are opaque to
   L1.
-- The stored report (`reportPayload`): the spec plus one record per block with
-  its `attempts`. An attempt is `ready` (with `ref`, a `snapshot` reference and
-  SHA-256 digest, `asOf` and optional `staleDatasets`), or `failed` /
-  `unavailable` (with a block failure `code` and an optional `ref`). Attempt
-  ids are `a1`, `a2`, …. A block's status is its latest attempt's status. The
-  payload never holds block data.
-- The envelope (`reportEnvelope`, at most 2 KiB) carried by events and the
-  transcript: `schemaVersion`, `reportId`, `status` (`completed` or `failed`),
-  `title`, `layout`, `digest`, a `summary` (subjects, block, ready and degraded
-  counts, the earliest ready `asOf`, `staleDatasets`) and an optional `error`.
-  `digest` is the SHA-256 of the payload's canonical JSON (sorted keys, no
-  whitespace); it detects corruption, not tampering. Readers that do not know
-  a `schemaVersion`, element type or block `kind` show an upgrade or
-  unsupported state; they never guess.
+- The translation (`translateReportSpec(spec, blockComponent)`): the one
+  deterministic projection of a spec into an A2UI component list and a binding
+  table, with the host's component for each block. It also returns `sources`
+  (each component id to the spec member it draws) and `fields` (each model
+  text a component shows, such as `title`, `text` or `tabs/0/title`, to its
+  spec member), so a host points every refusal into the model's arguments. A
+  report title, section heading, tab label and callout title draw as
+  component props; a subtitle or section description draws as a `Narrative`
+  without citations.
 
 **Limits** (`REPORT_LIMITS`): 40 elements, depth 4, 8 blocks, 4 attempts per
-block, 16 KiB spec, 64 KiB payload, 2 KiB envelope, 3 filters of 8 options,
-16 operations per patch, and 16 KiB per patch. Bytes are UTF-8 bytes of
-`JSON.stringify`.
+block, 16 KiB spec, 64 KiB admitted item, 3 filters of 8 options, 16
+operations per patch, and 16 KiB per patch. Bytes are UTF-8 bytes of
+`JSON.stringify`. A host passes the item, attempt and block limits to gen-ui's
+report policy.
 
 **Errors.** Report-level codes are the closed list `REPORT_ERROR_CODES`:
 
 | Code | Detail |
 | --- | --- |
 | `REPORT_SPEC_INVALID` | `{ field, rule }`; `rule` is one of `REPORT_SPEC_RULES` and `field` is a path such as `elements[5].props.markdown`. Rule `schema` has `issues` in place of `field`: every field the schema refuses, each `{ pointer, problem, expected? }` (see below), where `pointer` is an RFC 6901 JSON Pointer such as `/elements/5/props/citations` |
-| `REPORT_NARRATIVE_UNSUPPORTED_NUMBER` | `{ field, token }`: a number in model text that no evidence supports |
-| `REPORT_PAYLOAD_LIMIT` | the payload exceeds `maxPayloadBytes`; a Host also refuses a payload whose envelope does not fit (`reportEnvelopeFits`) with it |
-| `REPORT_NO_READY_BLOCK` | no block is `ready` |
-| `REPORT_RETRY_REJECTED` | `{ rule }`; `rule` is one of `REPORT_RETRY_RULES` |
+| `REPORT_NARRATIVE_UNSUPPORTED_NUMBER` | a number in model text that no block the text may draw on shows; the host's issue points at that text's field |
+| `REPORT_PAYLOAD_LIMIT` | the admitted item exceeds `maxPayloadBytes` |
+| `REPORT_NO_READY_BLOCK` | no block has data |
 | `REPORT_PATCH_INVALID` | `{ rule, opIndex }`; `rule` is one of `REPORT_PATCH_RULES`. `schema` returns `issues` in place of `opIndex`, and `patch_bytes` uses `opIndex: -1` |
 | `REPORT_REV_CONFLICT` | `{ expectedRev, currentRev }`; the submitted `baseRev` differs from the stored revision |
 
-`validateReportLayout(input, hooks)` checks spec bytes, the schema, the tree,
-nesting, filters, block references, raw HTML and forbidden terms, then numbers,
-in that order, and returns the first failing rule. Every rule but `schema` names one
-field. A `schema` failure lists every field the schema refuses, in schema
-order, so the model fixes them in one call: `problem` is one of
-`REPORT_SCHEMA_PROBLEMS` (`missing` for an absent required field, `unknown`
-for a field the object does not have, one issue per field, or `type`,
-`value`, `format`, `too_small`, `too_big` for a present field), and
-`expected` says what the schema takes there (`array`, `"primary" |
-"compact"`, `at most 80 characters`; absent for `unknown`). A Host passes the
-list on; the desktop Host returns one issue per field, up to its tool-failure
-issue limit.
-Block failure codes have one format, `/^[A-Z][A-Z0-9_]{2,63}$/`; each Host
-owns its closed list.
+`validateReportLayout(input)` checks spec bytes, the schema, the tree,
+nesting, filters, block references and raw HTML, in that order, and returns
+the first failing rule. Every rule but `schema` names one field. A `schema`
+failure lists every field the schema refuses, in schema order, so the model
+fixes them in one call: `problem` is one of `REPORT_SCHEMA_PROBLEMS`
+(`missing` for an absent required field, `unknown` for a field the object
+does not have, one issue per field, or `type`, `value`, `format`,
+`too_small`, `too_big` for a present field), and `expected` says what the
+schema takes there (`array`, `"primary" | "compact"`, `at most 80
+characters`; absent for `unknown`). A Host passes the list on; the desktop
+Host returns one issue per field, up to its tool-failure issue limit.
 
-**Extension points.** A Host supplies exactly these:
+**Numbers and text.** gen-ui checks every model text of the translated
+surface against the evidence of bound snapshots, with the comparator and the
+per-component adapters the host configures (the desktop app uses fin-ui's).
+A `narrative` or `callout` may show only numbers that a block it cites shows,
+and may cite only blocks with data. The report title, section headings and
+filter labels may show a number that any block with data shows. A subtitle
+or section description draws as a `Narrative` without citations and may show
+no figure. Text a filter hides is checked like text it shows. A security code is exempt only as the `subject` of a bound
+snapshot, never from model-written props. The host's `checkText` refuses a
+forbidden term as `REPORT_SPEC_INVALID` with rule `forbidden_term` and never
+repeats it; the desktop app refuses credential shapes (`redactSecrets`).
 
-- Block registry: what each `kind` is and what its `binding` means.
-- Evidence: `hooks.evidence(blockId)` returns the numbers the model saw for a
-  block, or null when it has none. Every non-exempt number in a `narrative`
-  or `callout` must equal the evidence of a block it cites, as displayed at
-  the number's precision and unit. Units are `%`, the multiples `倍` and
-  `x`, and the scale words `万`, `亿`, `万亿`, `百万`, `k`, `m`, `mn`, `b`,
-  `bn` and the whole words `thousand`, `million`, `billion` (`13,900 百万`,
-  `13,900mn` and `13,900 million` all match 1.39e10). A scale word written
-  once after a list or chain applies to every bare number in it, where the
-  numbers are joined only by `、`, `,`, `，`, `→`, `~`, `～`, `–`, `—`, `to`,
-  or `至` / `到` with an optional direction verb (`增`, `降`, `升`, `减`, `涨`,
-  `跌`, `抬`) before it, which may itself follow one trend adverb from the closed
-  list `逐年`, `逐步`, `逐季`, `逐月`, `大幅`, `小幅`, `稳步`, `持续`,
-  `进一步`, `一路`, `再`, `续`, `回` (`13,900、14,870、17,480 百万`,
-  `14.87 → 16.21bn`, `980 增至 1,520 百万`, `13,900 逐年增至 17,480 百万`,
-  `大幅降至`, `进一步升至`, `一路抬到`); any other text or punctuation between the
-  numbers, such as a new subject (`13,900 而利润增至 1,520`), ends the chain. A unit stated elsewhere, such as in a heading, does not apply. Markdown emphasis around a number (`**13,900**`) is not part of it. Text without citations (the report
-  title and subtitle, section headings and descriptions, tab labels) may use
-  any block's evidence. Exempt everywhere: dates (`2025-06-30`, `2025/06`,
-  month/day with a slash such as `9/7` (month 1–12, day 1–31; a fraction
-  in that range, such as `2/3`, is exempt too),
-  `2025年6月`, and Chinese month-day dates with or without spaces, month 1–12
-  and day 1–31, including day ranges such as `11 月 18–19 日` and
-  `11月18日至19日`, and Chinese months 1–12, either bare (`10 月`, `11月`)
-  or followed by `上旬`, `中旬`, `下旬`, `初`, `底` or `末` (`10 月中旬`,
-  `11 月初`); English month-name dates, the month full or abbreviated
-  before or after a day 1–31 or a day range, such as `Oct 12`, `Nov 18–19`,
-  `October 30` and `3 December`, where a year written after them is exempt
-  as a year), years, subject codes, ordinals, list markers and subject
-  counts. Exempt only in text without citations: an integer count of periods
-  with no sign, decimals or unit, followed by `sessions`, `trading sessions`,
-  `trading days`,
-  `days`, `weeks`, `months`, `quarters` or `years` (singular, or joined by a
-  hyphen as in `60-session`), or by `个交易日`, `交易日`, `日`, `天`, `周`,
-  `个月`, `月`, `个季度`, `季度` or `年`. `ReportNumberContext.cited` tells the
-  comparator which kind of text it reads. The model may not derive numbers.
-- Forbidden terms: the optional `hooks.forbiddenTerm(text)`; a hit is
-  `REPORT_SPEC_INVALID` with rule `forbidden_term`.
-- Storage: where `ReportPayload` is kept. The envelope is derived from the
-  payload with `buildReportEnvelope`, so a Host may store it or build it on
-  read; the desktop app builds it on read. Field limits count characters, so
-  a payload can pass every one and still have an envelope over 2 KiB (for
-  example eight `staleDatasets` of escaped or multibyte characters), and
-  `buildReportEnvelope` then throws. `reportEnvelopeFits(payload, subjects)`
-  answers synchronously whether it would succeed: it checks the same envelope
-  with a stand-in digest of the same length. A Host asks it after
-  composition, patching or retry accepts and before it stores
-  the payload, and refuses a payload that does not fit as
-  `REPORT_PAYLOAD_LIMIT` (the report is too large), storing nothing.
-
-**Retry model.** `composeReportPayload` forms the payload from a validated
-spec and each block's first attempt. A report forms when at least one block
-is `ready`; other blocks enter as `failed` or `unavailable`. To retry, the
-Host first calls `canRetryReportBlock(payload, blockId)`, which answers
-`unknown_block`, `block_ready` or `attempt_limit` from the stored report alone
-(or `null`), so nothing is re-run for a retry that must be refused; renderers
-use the same call to decide whether to offer Retry. The Host then re-runs the
-block's original `binding` and calls `retryReportBlock` with
-the new attempt, or with `null` when it cannot re-run the binding. Only a
-`failed` or `unavailable` block is retried. The rules apply in this order:
-`unknown_block`, `block_ready`, `attempt_limit`, `binding_unavailable`,
-`attempt_invalid`, `duplicate_attempt`; `retryReportBlock` runs
-`canRetryReportBlock` for the first three, so the order is defined once. An accepted retry appends one attempt;
-the spec, every other block and every earlier attempt are unchanged, and the
-digest changes.
+**Retries.** A retry names a block's component. gen-ui answers
+`unknown_block`, `block_ready` or `attempt_limit` from the stored record
+alone; otherwise the host re-runs the block's binding and gen-ui records the
+attempt, whatever its outcome, and writes the next rev. Only binding state
+changes: the spec and every component stay byte-identical. The model is not
+called and no Turn opens.
 
 ### Report patches (#2798)
 
@@ -6678,21 +6672,18 @@ higher indices. Remove elements from highest index to lowest. A patch still
 has at most 16 operations.
 
 A Host calls `parseReportPatch` before looking up the report. In the write
-transaction it checks visibility and any quotas, then calls
-`checkReportPatchRevision(baseRev, currentRev)` before applying the ops.
-`applyReportSpecPatch` copies the spec and applies ops in order, returning
-an unvalidated candidate. Pass it through `validateReportLayout` with
-evidence for retained and new blocks. The validator checks all text, including
-unchanged text that may have lost its evidence. It checks filter ids and
-option values and requires every visible container to have a visible content
-child under every filter selection. When clearing conditions over several
-patches, clear descendants before their container so each revision meets
-that rule. Call
-`patchReportPayload(basePayload, currentRev, baseRev, validatedSpec, newFirstAttempts)`
-to check the revision and materialize the result with retained attempt history
-and at least one ready block. Check `reportEnvelopeFits` before committing.
-Commit the new payload and increment the same revision used by single-block
-retry. A refusal leaves the stored state untouched.
+transaction it checks visibility, any quotas and the revision before applying
+the ops. `applyReportSpecPatch` copies the spec and applies ops in order,
+returning an unvalidated candidate. Pass it through `validateReportLayout`,
+re-translate it and submit the surface as gen-ui's edit at `baseRev`; gen-ui
+checks all text again, including unchanged text that may have lost its
+evidence, keeps retained blocks' bindings and attempts, and refuses a report
+left with no ready block. The validator checks filter ids and option values
+and requires every visible container to have a visible content child under
+every filter selection. When clearing conditions over several patches, clear
+descendants before their container so each revision meets that rule. An
+accepted patch increments the same revision used by single-block retry. A
+refusal leaves the stored state untouched.
 
 The desktop tools use the same Bot, thread and clear boundary.
 `compose_report` and `patch_report` return `{ id, rev }`.
@@ -6712,7 +6703,7 @@ The desktop Host accepts up to four successful patches per Turn and accepts
 model patches while the report's revision is below 100. Single-block retry
 uses the existing per-block attempt limit.
 
-The golden fixtures (layouts, number cases, retries and patches) are published as
+The golden fixtures (layouts, one invalid case per structural rule, and patches) are published as
 `@byok-sdk/protocol/report-layout/testing`
 (`packages/protocol/src/report-layout-testing.ts`). It is the only copy: every
 L1 host, including downstream ones, imports it and runs it unchanged rather
@@ -6724,6 +6715,114 @@ workspace runtime source imports it. A downstream that resolves
 one that already depends on it at runtime needs nothing extra. The
 provider-facing JSON Schemas are the goldens `report-layout.schema.json` and
 `report-patch.schema.json` in `packages/protocol/src/__tests__/golden/`.
+
+### Desktop generative UI on gen-ui (#2975)
+
+The desktop Host admits, stores and projects widgets and reports as gen-ui
+items (`HostSurfaceItem`, [ADR-068](adr/ADR-0068-gen-ui-a2ui.md)); the NSH
+renderer draws the A2UI surfaces gen-ui projects for its catalogs.
+
+- **Tools.** The model keeps the four tools `render_widget`,
+  `compose_report`, `patch_report` and `read_report` with their names,
+  results and error codes (ADR-068 O1 (b)). Each tool's translator sits beside
+  its argument schema: `render_widget` in the desktop Host, the report tools in
+  `@byok-sdk/protocol/report-layout`. One table maps gen-ui admission codes to
+  the tool codes; a code a translator never lets through fails closed. The
+  `render_widget` argument shapes carry only what the installed catalogs draw:
+  a form field is a preset `select` (a yes/no question is a two-option
+  select, and there is no `toggle` or typed input), a choice has no `min` or
+  `max`, model-written table cells, `total` and metric `delta`/`vs` draw as
+  text, and a base widget's `code` and `asOf` draw as its caption. Verified
+  figures belong to fin-ui snapshot components bound to data tool results.
+  CI admits every widget and report fixture under the live item config.
+- **Finance bindings** ([#3147](https://github.com/aimpact-inc/byok-sdk/issues/3147)).
+  A direct data tool must match the Host's declared producer by frozen toolset ID,
+  server and tool. A unique observation uses the original reference. When several
+  calls match, `SNAPSHOT_REF_AMBIGUOUS` lists task-local IDs of eligible results in
+  request order. Retry `render_widget` with the chosen `snapshotRef.snapshotId`.
+  The Host checks the original reference and result again and discards the ID
+  before storage. A missing or invalid selection never chooses the latest result.
+  The desktop tool description steers titles away from unsupported period counts
+  ([#3148](https://github.com/aimpact-inc/byok-sdk/issues/3148)). The gen-ui number
+  check applies unchanged.
+- **Store.** `store.sqlite` is schema 18: each `widgets` and `reports` row
+  holds a gen-ui item record (`HostItemRecord`), and a report row also holds
+  its spec. A schema-17 store migrates once at open; every earlier schema is
+  refused unchanged. For the 0.52.0 desktop store (schema 15), back up
+  with the old app first. Explicit **Start fresh** moves the old state
+  aside, including saved permissions, and starts directly on schema 18.
+  Reconnect the account and review permissions again. This path does not
+  import conversations or require an intermediate schema-17 install.
+  A schema-17 Notion or CLI receipt table with rows but no saved revision
+  causes precheck and open to refuse the upgrade. Losing a remote ID can
+  turn the next update into a second create. Keep the previous installation
+  and reconcile its receipts first.
+  The migration reads the schema-17 file through a snapshot
+  copy, writes schema 18 to a temp file and renames it atomically, keeping the
+  schema-17 file as `<store>.schema17`. For stores with topics, the first
+  conversation open imports retained K8 answers, card decisions, answer
+  roots and resolved tool approvals before recovery. This preserves existing
+  decision IDs and leaves expired history absent. The import commits the
+  rows and clears its pending marker in one transaction. A failed read
+  leaves the import pending for the next open. Later reads use the stored
+  decisions alone.
+  Each widget and report row is built under the live item
+  config, the one the Host admits and reads with (number check and `checkText`
+  included), and read back with `restore()`; the stored rev is kept. Removed
+  fields are dropped (a choice's `min` and `max`), a `toggle` field becomes a
+  required yes/no select, and a progress widget with no `value` becomes a
+  partial `Status`. A widget row with no faithful form under that config, for
+  any reason, becomes a card holding only the standard `UpgradeRequired`, with
+  no actions; a finance card whose snapshot fin-ui 0.3.0 no longer accepts (in
+  practice a missing `subject`) keeps its title and a caption of its old `code`
+  and `asOf` above it when those still pass. A report block without one ready
+  attempt pinning a finance copy, whose copy fin-ui no longer accepts, or whose
+  own component or a citation of it admission refuses (a schema-17 narrative
+  could cite a degraded block) becomes `UpgradeRequired` in place, and
+  narratives stop citing it. A subject is never filled from `code`. A report
+  that gen-ui still does not admit once its blocks are placeholders (no ready
+  block left, a narrative or callout number the live check refuses, a title
+  `checkText` refuses) is not written to schema 18, nor are its save receipts
+  (`artifact_saves`, `notion_saves` and `cli_artifact_saves` rows naming
+  `r<id>`); the Host logs one line per such report with its id and the rule,
+  and the precheck accepts the store. Every such row stays in
+  `<store>.schema17`. Only an explicit rejection from gen-ui, or one block
+  mounted by two data blocks (`duplicate_block_id`, which schema 17
+  allowed), omits a report; both are logged the same way. An
+  unexpected exception during report conversion aborts the migration before
+  the checkpoint.
+  The store is refused (`host_store_migration_refused`,
+  naming the row and rule) for a structural error: a row that is not a
+  schema-17 row, or a report spec the layout check refuses for any other rule;
+  and for a checkpoint
+  that another connection keeps busy, and damage to the store itself: a
+  table schema 17 does not have, foreign keys or the copy. Other tables copy
+  by column name; a table or a column with a default that joined schema 17
+  after the store was written starts empty or at that default. A refusal
+  before the checkpoint leaves
+  the schema-17 files byte-identical; after it, the store still holds the same
+  schema-17 data.
+- **Report authority.** A report's `spec` column is its one layout
+  authority. Its record's components are the deterministic translation of
+  that spec, with a migrated report's `UpgradeRequired` blocks put back after
+  each translation, plus gen-ui's own state (rev, reader state, bindings and
+  attempts). Only four writes touch a record: compose, a patch (spec patch,
+  re-translate, gen-ui edit), a retry (binding state only) and the one-shot
+  migration.
+- **Projection.** `board.view` lists a widget as `{ kind, key, rev,
+  component, surface, actions, acceptedActions?, folded }`, where `component`
+  is the `render_widget` component it was written with and `surface` is `null`
+  for a stored widget that no longer restores, and a report as
+  `{ kind, key, rev, title, layout, subjects, envelope, folded }`, where
+  `envelope` is gen-ui's summary envelope, or `null` for a stored report that
+  no longer restores. `thread.report` answers `{ rev, surface, spec, summary,
+  items }`, where `summary` is the block counts and `asOf` of gen-ui's summary
+  envelope and `items` holds one `<bindingName>@<digest>` reference per bound
+  block whose latest attempt is ready; `thread.retryReportBlock` takes
+  `{ botId, itemKey, componentId }`. A surface is projected for the
+  renderer's catalogs: an unknown item catalog answers `upgrade_required`,
+  and an unknown single domain block draws as `UpgradeRequired` in place. The
+  phone projection drops every surface and action table.
 
 ## Desktop web page artifacts (#3039, ADR-0070)
 
@@ -6760,8 +6859,8 @@ stay on widgets and reports.
     bounding pre-update Host snapshots.
   - Page writes per Turn (`create_page` + `update_page`): at most **4**
     (`PAGE_TURN_LIMIT`).
-- **Storage and transcript projection.** `store.sqlite` (schema 17; pre-launch
-  no-migrator rule refuses earlier schemas unchanged) stores metadata only in
+- **Storage and transcript projection.** `store.sqlite` (schema 18; see the
+  desktop generative UI section for the one-shot 17 to 18 migration) stores metadata only in
   `pages` and `page_versions`. Each version's static shell file is written once
   to `<hostStorageRoot>/host/pages/<botId>/<pageId>/v<N>.html` and never
   mutated. Transcripts project `kind: 'page'` items keyed `g<pageId>` (`p` is

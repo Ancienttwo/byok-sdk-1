@@ -10,9 +10,9 @@ Then replace the workspace dependencies:
 
 | In this repository | In your fork |
 | --- | --- |
-| `@byok-sdk/client`, `@byok-sdk/server`, `@byok-sdk/keys`, `@byok-sdk/bot-collaboration`: `workspace:*` | The npm packages at the version of the tag you copied. The SDK packages are released together under one version, K8 (`@byok-sdk/bot-collaboration`) included, so pin all of them to exactly that version. |
+| All `@byok-sdk/*` dependencies marked `workspace:*` in [package.json](package.json) | The npm packages at the version of the tag you copied. The SDK packages are released together under one version, K8 (`@byok-sdk/bot-collaboration`) included, so pin all of them to exactly that version. |
 
-K8 is a dependency, not code you copy: you take its fixes by bumping the version with the rest of the SDK. `@byok-sdk/bot-collaboration` reaches npm with the first release the repository owner publishes after #1845. Until then no version of it exists on npm to pin. The app imports K8 through its entries only:
+Upgrade K8 with the other SDK packages. The app imports K8 through its public entries only.
 
 - `@byok-sdk/bot-collaboration`: `BotCollaboration`, `teamSnapshot` and `TeamModeError`, `createBotPersonaProjection`, `botLedgerOptions`, and the message types.
 - `./host-kit`: Host adapter types and `historyRowFromTurn`, `RetentionRefused`.
@@ -21,7 +21,9 @@ K8 is a dependency, not code you copy: you take its fixes by bumping the version
 
 Import only from these entries: a deep import into the package's files is not part of its contract.
 
-What you do not need: `scripts/ci/*` and `.github/workflows/ci.yml` are this repository's gates. Take the `desktop` job of `ci.yml` as the model for your own pipeline, because the package smoke there is the only check that runs the packaged Host on all three platforms.
+Run the template tests that use private fixtures in the matching SDK checkout. The Notion and market data tests use sibling package sources, and the widget and conversation tests import `scripts/testing/host-turn.ts`. Use product-owned fixtures when porting those tests to a standalone app. Keep private SDK paths out of production imports.
+
+`scripts/ci/*` and `.github/workflows/ci.yml` are this repository's gates. Take the `desktop` job of `ci.yml` as the model for your own pipeline, because the package smoke there is the only check that runs the packaged Host on all three platforms.
 
 ## 2. Rebrand
 
@@ -44,6 +46,25 @@ What you do not need: `scripts/ci/*` and `.github/workflows/ci.yml` are this rep
 
 The UI reads only semantic theme tokens from `theme.cssVars` in `nsh-app/nsh.json`, verified in light and dark by `nsh-app/src/ui/theme.test.tsx`. `nsh-app/DESIGN.md` describes the design.
 
+### Product extensions and packaged assets
+
+Use [`extensions/host.ts`](extensions/host.ts) to supply the product's Host roles and composition. A custom `runArgvRole` handles only its own commands, returns an exit code on completion and returns `undefined` for the rest. Built-in commands run first. An unclaimed command exits with status 1. Start the supervised Host with no arguments. Use the `helperHost` executable and optional entry supplied to `createExtensions` for child commands. Choose either this factory or static composition fields. Keep the same role names and argument handling in development and in the Node single executable (SEA).
+
+A product that supplies spreadsheet tools can set `excludedCatalogSkills: ['xlsx']` in `brand.config.ts`. This removes the skill from the catalog and its install commands. It leaves previously installed skills, user imports and tool approvals alone.
+
+For a private workspace package with a Rust Wasm module, edit [`extensions/packaging.mjs`](extensions/packaging.mjs). Paths use forward slashes relative to the desktop app root.
+
+```js
+export default {
+  firstPartyPackages: { '@example/sheets': '../packages/sheets' },
+  rustWasm: ['../packages/sheets/vendor/sheets_bg.wasm'],
+};
+```
+
+- List only reviewed private packages you own. The license report matches both package name and directory. Packages under `node_modules`, dependencies of a workspace package and packages with declared third-party licenses remain subject to license checks.
+- Import the listed file from the extension and pass the embedded bytes to the module's synchronous initializer. Keep the SDK's `import.meta` checks. Place `crates.json` (an array of `{ name, version, license }` entries) and `THIRD_PARTY_NOTICES.txt` beside each binary. Include a `Rust crate <name> <version>` line followed by `License: <SPDX expression>` and the complete license texts for every crate. Packaging checks the crate licenses and includes the notices for each bundled module.
+- Run the role using `node dist/host/host.cjs <role>` after `bun run build:host`, then test the packaged Host with the same role and inspect the distributed notices. For a self-hosted macOS CI runner, pass its isolated test keychain as an absolute path in `BYOK_CI_MACOS_KEYCHAIN_PATH` with `CI=true`. Keep that override out of shipped builds.
+
 ## 3. Your SaaS as the roster and history authority
 
 K8 runs in `team: 'external'` mode with an external history. In this app, the authority for both is the local Host store (`src/host/store/store.ts`, SQLite under `<hostStorageRoot>/host/`). `src/host/k8/conversation.ts` is the only code that talks to both sides.
@@ -63,6 +84,30 @@ The invariants `Conversation` relies on:
 - **Retention.** `retainableRoots()` lists the roots whose Turns all ended in the authority; only those are offered to K8 `retain`, and `markRetained(root)` records it.
 
 When the authority cannot be reached, the command fails and the UI shows the error. Do not keep a local copy as a second authority. K8's README sections "External team authority" and "External history authority" ([`packages/bot-collaboration/README.md`](../../packages/bot-collaboration/README.md)) define the K8 side of this contract.
+
+### Optional product tools
+
+The reference `extensions/host.ts` registers Market data through `runArgvRole` for MCP re-entry and
+`createExtensions` for the toolset and its trusted snapshot sources. Replace the entire file with
+`export default {};` to omit the product extension, or supply your own declarations. Keep the command,
+toolset and snapshot sources together. The supervisor starts without arguments. An unclaimed
+command exits with status 1. For localized labels and descriptions, define
+`productToolset.<id>.label` and `productToolset.<id>.description` in `nsh-app/brand/locales/`.
+Untranslated rows use the text from the Host.
+
+A new selectable default fills an available slot on each existing Bot once. Turning off the default
+while retaining the toolset preserves selections. Withdrawing it detaches the formerly seeded id
+from active Bots before new work starts. Frozen work keeps its original requirements. If you restore
+the extension, existing Bots must opt back in. New Bots still receive the declared defaults.
+
+### Verified finance widgets
+
+Declare each trusted data producer in `extensions/host.ts` through the Host composition option
+`snapshotSources`, for example `[{ toolsetId: 'research', server: 'quotes', tool: 'get_history' }]`.
+Use a product-reserved toolset with direct exposure. The Host matches the frozen task binding
+and the exact server and tool on every render. Only register tools that supply their own data.
+A read permission alone does not establish a source. The reference extension registers only
+Market data tools that supply a widget projection. See [ADR-068 D3.3](../../docs/adr/ADR-0068-gen-ui-a2ui.md).
 
 ## 4. Following SDK upgrades
 

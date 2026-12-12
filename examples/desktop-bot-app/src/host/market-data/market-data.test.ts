@@ -7,7 +7,7 @@ import { productToolsetPolicy } from '../permissions/product-toolsets.ts';
 import { HostStore, USER_BOT_TOOLSETS_MAX } from '../store/store.ts';
 import { WidgetService } from '../widgets/service.ts';
 import { MARKET_DATA_TOOLSET_ID } from './identity.ts';
-import { handleMarketDataCall, marketDataToolset } from './mcp-server.ts';
+import { handleMarketDataCall, marketDataToolset, marketSnapshotSources } from './mcp-server.ts';
 
 const bot = { id: 'bot', name: 'Bot', role: 'Research', persona: '', model: 'pi' };
 const agentRef = { agentId: bot.id, profileRevision: '1' };
@@ -27,6 +27,7 @@ test('commits each validated market snapshot through render_widget using its ori
   store.saveBot(bot, () => {});
   const observations: Extract<DaemonTaskMcpObservations, { status: 'active' }>['entries'][number][] = [];
   const service = new WidgetService({
+    snapshotSources: marketSnapshotSources,
     server: { tasks: { attempt: async () => ({ status: 'running' }) } } as unknown as ByokServer,
     serverUrl: 'http://127.0.0.1:1',
     daemon: {
@@ -74,16 +75,38 @@ test('commits each validated market snapshot through render_widget using its ori
       }));
       expect(await response.json()).toMatchObject({ ok: true });
     }
-    expect(store.widgets(bot.id).map(({ item }) => item)).toMatchObject([
-      { component: 'price_trend', snapshot: { asOf: '2025-10-13' } },
-      { component: 'kpi_strip', snapshot: { asOf: '2026-12-11' } },
-      { component: 'price_chart', snapshot: { asOf: '2025-10-13' } },
-      { component: 'relative_trend', snapshot: { asOf: '2025-10-13' } },
+    expect(store.widgets(bot.id).map(({ component, record }) => ({ component, bindings: Object.values(record.bindings) }))).toMatchObject([
+      { component: 'price_trend', bindings: [{ snapshotRoot: { asOf: '2025-10-13' } }] },
+      { component: 'kpi_strip', bindings: [{ snapshotRoot: { asOf: '2026-12-11' } }] },
+      { component: 'price_chart', bindings: [{ snapshotRoot: { asOf: '2025-10-13' } }] },
+      { component: 'relative_trend', bindings: [{ snapshotRoot: { asOf: '2025-10-13' } }] },
     ]);
   } finally {
     await service.close();
     store.close();
   }
+});
+
+test('resolves selectable and all-Bot product reads together and rejects ambiguous declarations', () => {
+  const market = marketDataToolset('byok-host', []);
+  const required = (id: string, server: string) => ({
+    id, label: id, attachment: 'all_bots' as const,
+    config: { mcpServers: { [server]: { command: 'byok-host', args: [id], approveTools: ['read'] } } },
+  });
+  const finance = { ...required('finance', 'quotes'), allowWithoutAsking: true };
+  const excel = required('excel', 'sheets');
+  const policy = productToolsetPolicy([market, finance, excel], []);
+  expect(policy.defaults).toEqual([MARKET_DATA_TOOLSET_ID]);
+  expect(policy.requiredIds).toEqual(['finance', 'excel']);
+  expect(policy.mcpToolRules.slice(-2)).toEqual([
+    { server: 'quotes', tool: 'read', access: 'read', decision: 'allow' },
+    { server: 'sheets', tool: 'read', access: 'read', decision: 'ask' },
+  ]);
+  expect(productToolsetPolicy([], [])).toEqual({ configs: {}, names: [], rows: [], defaults: [], requiredIds: [], mcpToolRules: [] });
+  for (const collision of [required('finance', 'other'), required('other', 'quotes'), required('quotes', 'other')]) {
+    expect(() => productToolsetPolicy([finance, collision], [])).toThrow(/reserved or duplicate/);
+  }
+  expect(() => productToolsetPolicy([excel], ['sheets'])).toThrow(/reserved or duplicate/);
 });
 
 test('attaches Market data as a selectable direct read and keeps an existing Bot’s opt-out', () => {
@@ -97,16 +120,40 @@ test('attaches Market data as a selectable direct read and keeps an existing Bot
   const store = HostStore.open(':memory:');
   try {
     store.saveBot({ ...bot, toolsets: ['custom'] }, () => {});
-    store.initializeDefaultToolset(MARKET_DATA_TOOLSET_ID);
+    store.syncDefaultToolsets([MARKET_DATA_TOOLSET_ID], [MARKET_DATA_TOOLSET_ID]);
     expect(store.bots()[0]?.toolsets).toEqual(['custom', MARKET_DATA_TOOLSET_ID]);
     store.saveBot({ ...bot, toolsets: ['custom'] }, () => {});
-    store.initializeDefaultToolset(MARKET_DATA_TOOLSET_ID);
+    store.syncDefaultToolsets([MARKET_DATA_TOOLSET_ID], [MARKET_DATA_TOOLSET_ID]);
     expect(store.bots()[0]?.toolsets).toEqual(['custom']);
   } finally {
     store.close();
   }
 });
 
+test('detaches only previously seeded defaults on withdrawal and never silently restores them', () => {
+  const store = HostStore.open(':memory:');
+  const ids = [MARKET_DATA_TOOLSET_ID];
+  try {
+    store.saveBot({ ...bot, toolsets: ['custom', 'missing'] }, () => {});
+    store.syncDefaultToolsets(ids, ids);
+    const before = store.roster();
+    store.syncDefaultToolsets([], ids);
+    expect(store.roster()).toEqual(before);
+    store.syncDefaultToolsets([], []);
+    expect(store.bots()[0]?.toolsets).toEqual(['custom', 'missing']);
+    const withdrawn = store.roster();
+    expect(withdrawn.revision).toBeGreaterThan(before.revision);
+    store.syncDefaultToolsets([], []);
+    store.syncDefaultToolsets(ids, ids);
+    expect(store.roster()).toEqual(withdrawn);
+
+    // A custom toolset reusing a retired id must not be removed on every subsequent launch.
+    store.syncDefaultToolsets([], []);
+    store.saveBot({ ...bot, toolsets: ids }, () => {});
+    store.syncDefaultToolsets([], []);
+    expect(store.bots()[0]?.toolsets).toEqual(ids);
+  } finally { store.close(); }
+});
 
 test('preserves a Bot’s full existing tool selection', () => {
   const store = HostStore.open(':memory:');
@@ -114,7 +161,7 @@ test('preserves a Bot’s full existing tool selection', () => {
     const toolsets = Array.from({ length: USER_BOT_TOOLSETS_MAX }, (_, index) => `custom-${index.toString().padStart(2, '0')}`);
     store.saveBot({ ...bot, toolsets }, () => {});
     const before = store.roster();
-    store.initializeDefaultToolset(MARKET_DATA_TOOLSET_ID);
+    store.syncDefaultToolsets([MARKET_DATA_TOOLSET_ID], [MARKET_DATA_TOOLSET_ID]);
     expect(store.roster()).toEqual(before);
   } finally {
     store.close();
