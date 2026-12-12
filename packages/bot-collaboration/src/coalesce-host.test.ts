@@ -8,7 +8,7 @@ import { deliverRoutine, seedRoutine } from './routines.test-support';
 import { botLedgerOptions } from './compaction';
 import { settlingConnector } from './card-connector.test-support';
 import { mainThreadId } from './rules/threads';
-import { waitForTurnEnd } from '../../../scripts/testing/host-turn';
+import { waitForTurnEnd } from '../../../examples/desktop-bot-app/src/test/host-turn.test-support';
 
 let fixture: TestHost;
 let bot: BotCollaboration;

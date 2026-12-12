@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { marketWidgetPointer } from '@byok-sdk/market-data';
 import type { DaemonTaskMcpObservations } from '@byok-sdk/client';
 import type { ByokServer } from '@byok-sdk/server';
-import { marketFetch, recordedDates } from '../../../../../packages/market-data/tests/fixtures/market-fetch.ts';
+import { marketFetch, recordedDates } from '../../test/market-data/market-fetch.ts';
 import { productToolsetPolicy } from '../permissions/product-toolsets.ts';
 import { HostStore, USER_BOT_TOOLSETS_MAX } from '../store/store.ts';
 import { WidgetService } from '../widgets/service.ts';

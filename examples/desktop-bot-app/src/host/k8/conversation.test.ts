@@ -15,6 +15,7 @@ import { RESIDENT_MEMORY_MAX_BYTES } from '@byok-sdk/protocol/constants';
 import { BridgeError } from '../../bridge/protocol.ts';
 import type { BotToolsetRefusal } from '../../bridge/domains/bot.ts';
 import { agentHomesDir } from '../../recovery/stores.ts';
+import { waitForTurnEnd } from '../../test/host-turn.test-support.ts';
 import { desktopStubDescriptor, DesktopResultRuntime } from '../../test/result-runtime.test-support.ts';
 import type { BasePropsMap, WidgetItemId } from '../../widgets/spec.ts';
 import { executionCatalog } from '../conversation/catalog.ts';
@@ -36,7 +37,6 @@ import { autonomyParams, autonomyView } from '../autonomy/view.ts';
 import { autonomyOf, PROPOSE_RULE_ACTION, retainInLedger, stateOf, watchThreadId, wouldDoRows, type ConfirmableSpec, type Watch, type WatchFacts } from '@byok-sdk/bot-collaboration/host-kit';
 import { StandingRulesService } from '../rules/service.ts';
 import { Conversation, hostOffer, type ConversationWatches } from './conversation.ts';
-import { waitForTurnEnd } from '../../../../../scripts/testing/host-turn.ts';
 
 const productId = 'desktop-k8-test';
 const policy: AgentEgressPolicy = {

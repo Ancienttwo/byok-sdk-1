@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { tenantId } from '@byok-sdk/core';
 import { hash, MIN_TOMBSTONE_RETENTION_MS } from '@byok-sdk/server/execution-core';
 import { openHost, type TestHost } from '@byok-sdk/example-host-execution-core/test-support';
-import { waitForTurnEnd } from '../../../scripts/testing/host-turn';
+import { waitForTurnEnd } from '../../../examples/desktop-bot-app/src/test/host-turn.test-support';
 import { template } from './k4-fixtures.test-support';
 import { testProviderOptions } from './provider-options.test-support';
 import { BotCollaboration, type AgentMessageInput } from './host';

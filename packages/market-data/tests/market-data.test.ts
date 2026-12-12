@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { callMarketTool, MARKET_TOOL_CATALOG } from '../src/index.js';
-import { marketFetch, recordedDates } from './fixtures/market-fetch.js';
+import { marketFetch, recordedDates } from '../../../examples/desktop-bot-app/src/test/market-data/market-fetch.js';
 
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 beforeEach(() => {

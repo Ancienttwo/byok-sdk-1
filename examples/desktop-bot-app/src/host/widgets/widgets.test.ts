@@ -16,6 +16,7 @@ import * as runtimeAdapters from '@byok-sdk/client/adapters';
 import { requestTaskAssertion } from '@byok-sdk/client/assertion-client';
 import { InMemoryDeviceCredentialBackend } from '@byok-sdk/client/testing';
 import * as sdkServer from '@byok-sdk/server';
+import { waitForTurnEnd } from '../../test/host-turn.test-support.ts';
 import { DesktopResultRuntime } from '../../test/result-runtime.test-support.ts';
 import { widgetTestLaunch, widgetTestServer } from '../../test/widget-server.test-support.ts';
 import { CHANGE_LIST_BYTE_ARGS, changeListSnapshotOfSize, GOLDEN, HOST_REFUSED, LIVE_UPDATES, type HostSituation } from '../../widgets/fixtures.ts';
@@ -24,7 +25,6 @@ import type { BaseModelArgs, FinanceModelArgs, ModelArgs, SnapshotRef, WidgetIte
 import type { WidgetErrorCode } from '../../widgets/types.ts';
 import { composeHost, type ComposedHost, type HostCompositionOptions } from '../compose.ts';
 import { Conversation } from '../k8/conversation.ts';
-import { waitForTurnEnd } from '../../../../../scripts/testing/host-turn.ts';
 import { TASK_OBSERVATION_SOURCE } from '../genui/config.ts';
 import { widgetView } from '../genui/project.ts';
 import { defaultReportExtensions } from '../reports/defaults.ts';
