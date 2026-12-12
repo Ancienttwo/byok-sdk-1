@@ -213,11 +213,15 @@ const report = checkUpgradeFrom('0.32.0', { resolveFrom: hostDir }); // default:
   entries are only counted (`additiveCount`). A released manifest
   (`from < to`) ships its entries in `to`; the in-development one
   (`from == to`) in the client's own version.
-- The train check resolves the nine public `@byok-sdk/*` packages from
+- The train check resolves the public `@byok-sdk/*` packages from
   `resolveFrom`. Each one that resolves must have the client's version; one
   that does not resolve is listed as `absent`. Lockfiles are not read.
 - `verdict` is `pass` (exit 0) when the range has no breaking entry and the
   train matches, `refused` (exit 2) otherwise.
+  For example, running the 0.53.0 candidate's `byok-agent upgrade check --from 0.52.0 --json`
+  against an aligned install reports `refused` (exit 2) because the range contains
+  breaking changes. Verify each `breaking[].migration` and the versions of all
+  installed packages. This check reads package metadata and does not migrate stores.
 - A refusal that stops the check sets `refusal.code`:
   `upgrade_train_unresolved` (`@byok-sdk/client` does not resolve from
   `resolveFrom`), `upgrade_from_unsupported` (`--from` before 0.31.0; read

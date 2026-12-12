@@ -3,11 +3,11 @@
 **Before upgrading.** Stop the old Hosts and keep their stores and switch
 exports for rollback. This change folds into the unreleased 0.53.0 format
 versions (`bot-turn-outcome.v4`, K8 format 11, hosted store 10, switch export 6,
-desktop store schema 17, bridge 31) with no migrator or compatibility path for
+desktop store schema 18, bridge 31) with no migrator or compatibility path for
 stored `delegations` / `batches` rows or removed outcome actions.
 
-**During upgrade.** Start fresh stores (K8 ledger format 11, hosted PostgreSQL
-store version 10, desktop Host store schema 17) and generate fresh switch
+**During upgrade from 0.52.0.** Start fresh stores (K8 ledger format 11, hosted PostgreSQL
+store version 10, desktop Host store schema 18) and generate fresh switch
 exports at version 6.
 
 Update Host code and callers:

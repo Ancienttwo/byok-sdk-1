@@ -6,8 +6,8 @@ either Host. Upgrade the daemons and Hosts together.
 
 **During upgrade.** Start a new K8 ledger (format 11), a fresh PostgreSQL
 schema for the hosted example (store version 10), and a new desktop Host
-store (schema 17, bridge 31). The release has no data
-migration. Generate new switch exports at version 6.
+store (schema 18, bridge 31) when upgrading from 0.52.0. See #3058 for
+the desktop backup and pairing steps. Generate new switch exports at version 6.
 
 Use outcome contract `bot-turn-outcome.v4` without `speech`, `room_call`,
 `create_room`, or `update_room`. Remove the corresponding Host APIs, options,
