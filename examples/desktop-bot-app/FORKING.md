@@ -10,9 +10,9 @@ Then replace the workspace dependencies:
 
 | In this repository | In your fork |
 | --- | --- |
-| `@byok-sdk/client`, `@byok-sdk/server`, `@byok-sdk/keys`, `@byok-sdk/bot-collaboration`: `workspace:*` | The npm packages at the version of the tag you copied. The SDK packages are released together under one version, K8 (`@byok-sdk/bot-collaboration`) included, so pin all of them to exactly that version. |
+| All `@byok-sdk/*` dependencies marked `workspace:*` in [package.json](package.json) | The npm packages at the version of the tag you copied. The SDK packages are released together under one version, K8 (`@byok-sdk/bot-collaboration`) included, so pin all of them to exactly that version. |
 
-K8 is a dependency, not code you copy: you take its fixes by bumping the version with the rest of the SDK. `@byok-sdk/bot-collaboration` reaches npm with the first release the repository owner publishes after #1845. Until then no version of it exists on npm to pin. The app imports K8 through its entries only:
+Upgrade K8 with the other SDK packages. The app imports K8 through its public entries only.
 
 - `@byok-sdk/bot-collaboration`: `BotCollaboration`, `teamSnapshot` and `TeamModeError`, `createBotPersonaProjection`, `botLedgerOptions`, and the message types.
 - `./host-kit`: Host adapter types and `historyRowFromTurn`, `RetentionRefused`.
@@ -21,7 +21,9 @@ K8 is a dependency, not code you copy: you take its fixes by bumping the version
 
 Import only from these entries: a deep import into the package's files is not part of its contract.
 
-What you do not need: `scripts/ci/*` and `.github/workflows/ci.yml` are this repository's gates. Take the `desktop` job of `ci.yml` as the model for your own pipeline, because the package smoke there is the only check that runs the packaged Host on all three platforms.
+Run the template tests that use private fixtures in the matching SDK checkout. The Notion and market data tests use sibling package sources, and the widget and conversation tests import `scripts/testing/host-turn.ts`. Use product-owned fixtures when porting those tests to a standalone app. Keep private SDK paths out of production imports.
+
+`scripts/ci/*` and `.github/workflows/ci.yml` are this repository's gates. Take the `desktop` job of `ci.yml` as the model for your own pipeline, because the package smoke there is the only check that runs the packaged Host on all three platforms.
 
 ## 2. Rebrand
 

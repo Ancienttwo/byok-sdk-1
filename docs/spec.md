@@ -4147,7 +4147,8 @@ work is scheduled. A previous opt-out survives restarts. Missing user
 tools still go through normal admission. An offer that already requires a
 specific toolset cannot substitute another one. See [#3164](https://github.com/aimpact-inc/byok-sdk/issues/3164).
 
-**Desktop packaging.** The product selects bundled skills and lists its
+**Desktop packaging.** The product excludes bundled skills in
+[`brand.config.ts`](../examples/desktop-bot-app/brand.config.ts) and lists
 private workspace packages and Rust Wasm inputs in the desktop
 [packaging configuration](../examples/desktop-bot-app/extensions/packaging.mjs)
 as described in [the fork guide](../examples/desktop-bot-app/FORKING.md).
