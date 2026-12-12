@@ -1,13 +1,13 @@
 import { readTaskFailure, type Envelope, type TerminalInferenceUsage, type TerminalInferenceUsageStep } from '@byok-sdk/protocol';
 import { inactive } from './team.js';
 import type { ExecutionUsageFact } from './sync.js';
-import type { Thread } from './threads.js';
+import { closeWaitingOn, type Thread, type ThreadsState } from './threads.js';
 import type { Rejection, Turn, TurnFailure } from './turn.js';
 
 type TerminalEnvelope = Extract<Envelope, { type: 'task.complete' | 'task.fail' | 'task.cancelled' | 'task.decline' }>;
 type AttemptTimes = { readonly claimedAt?: string; readonly terminalAt?: string };
 type SessionState = { readonly threads: Readonly<Record<string, Thread>> };
-type ResumeState = SessionState & {
+type ResumeState = SessionState & Pick<ThreadsState, 'threadCleanups'> & {
   readonly team: { readonly bots: Readonly<Record<string, Parameters<typeof inactive>[0]>> };
   readonly rejected: readonly Rejection[];
 };
@@ -114,7 +114,8 @@ export function retryDeclinedResume(state: ResumeState, turn: Turn, conclusion: 
     || sessionMode !== 'resume' || envelope?.type !== 'task.decline' || envelope.payload.code !== 'reader_session_unavailable') return false;
   const bot = state.team.bots[turn.botId];
   const thread = turn.threadId === undefined ? undefined : state.threads[turn.threadId];
-  if (!bot || inactive(bot) || thread?.state !== 'open') return false;
+  // ADR-057 D7: a Turn that a close waits on concludes, so a reopen never inherits its retry.
+  if (!bot || inactive(bot) || thread?.state !== 'open' || closeWaitingOn(state, turn.id)) return false;
   for (const rejection of state.rejected) if (rejection.consumedBy === turn.id) delete rejection.consumedBy;
   turn.sessionReset = 'resume_failed';
   turn.status = 'queued';
@@ -132,7 +133,8 @@ export function retryOnAnotherAccount(state: ResumeState, turn: Turn, conclusion
     || conclusion !== 'failed' || failure?.class !== 'quota' || !anotherAccount) return false;
   const bot = state.team.bots[turn.botId];
   const thread = state.threads[turn.threadId];
-  if (!bot || inactive(bot) || thread?.state !== 'open' || thread.origin === 'routine' || !anotherAccount(turn)) return false;
+  if (!bot || inactive(bot) || thread?.state !== 'open' || thread.origin === 'routine'
+    || closeWaitingOn(state, turn.id) || !anotherAccount(turn)) return false;
   for (const rejection of state.rejected) if (rejection.consumedBy === turn.id) delete rejection.consumedBy;
   turn.accountRetries = (turn.accountRetries ?? 0) + 1;
   turn.status = 'queued';
