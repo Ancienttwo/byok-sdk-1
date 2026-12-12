@@ -6738,11 +6738,15 @@ renderer draws the A2UI surfaces gen-ui projects for its catalogs.
   (`artifact_saves`, `notion_saves` and `cli_artifact_saves` rows naming
   `r<id>`); the Host logs one line per such report with its id and the rule,
   and the precheck accepts the store. Every such row stays in
-  `<store>.schema17`. Only an explicit rejection from gen-ui can omit a
-  report. An unexpected exception during report conversion aborts the
-  migration before the checkpoint.
+  `<store>.schema17`. Only an explicit rejection from gen-ui, or one block
+  mounted by two data blocks (`duplicate_block_id`, which schema 17
+  allowed), omits a report; both are logged the same way. An
+  unexpected exception during report conversion aborts the migration before
+  the checkpoint.
   The store is refused (`host_store_migration_refused`,
-  naming the row and rule) for a row that is not a schema-17 row, a checkpoint
+  naming the row and rule) for a structural error: a row that is not a
+  schema-17 row, or a report spec the layout check refuses for any other rule;
+  and for a checkpoint
   that another connection keeps busy, and damage to the store itself: a
   table schema 17 does not have, foreign keys or the copy. Other tables copy
   by column name; a table or a column with a default that joined schema 17

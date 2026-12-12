@@ -21,9 +21,10 @@ import { itemConfig, TASK_OBSERVATION_SOURCE } from '../genui/config.ts';
  * under the same config is the check that it reads back. A widget row, or a report block, with no faithful form under
  * that config, for any reason, becomes the standard `UpgradeRequired`: a finance snapshot without the `subject` that
  * fin-ui 0.3.0 requires is one such reason, and the subject is never filled from the model-written `code`. A report
- * that gen-ui still does not admit once its blocks are placeholders (no ready block left, a narrative number or a
- * title the live checks refuse) is not written, with its save receipts. Every such row stays in `<store>.schema17`.
- * What refuses the migration is a row that is not a schema-17 row, and damage to the store: its table set, foreign
+ * that mounts one block twice, or that gen-ui still does not admit once its blocks are placeholders (no ready block
+ * left, a narrative number or a title the live checks refuse), is not written, with its save receipts. Every such row
+ * stays in `<store>.schema17`. What refuses the migration is a structural error (a row that is not a schema-17 row, a
+ * spec the layout check refuses for any other rule), an exception, and damage to the store: its table set, foreign
  * keys or the copy.
  */
 
@@ -261,7 +262,8 @@ function blockAt(components: readonly Record<string, unknown>[], pointer: string
  * One schema-17 report row. A block that this app stored has one ready attempt that pins a copy of the cited finance
  * widget (`widgetBlockRegistry`), and the block keeps that copy, never the widget's current rev. A block without such
  * a copy, or whose copy fin-ui or admission refuses, becomes `UpgradeRequired` in place, named by its spec `kind`.
- * Only an explicit rejection from gen-ui can omit the report. A broken row or an exception stops the migration.
+ * Only an explicit rejection from gen-ui, or a block mounted twice, can omit the report. A broken row or an exception
+ * stops the migration.
  */
 export function migrateReport(id: number, rev: number, payloadJson: string, itemsJson: string): MigratedReport | DroppedReport {
   const row = `r${id}`;
@@ -274,7 +276,12 @@ export function migrateReport(id: number, rev: number, payloadJson: string, item
 
 function admitReport(row: string, rev: number, payload: z.infer<typeof storedPayload>, items: readonly unknown[]): MigratedReport | DroppedReport {
   const spec = validateReportLayout(payload.spec);
-  if (!spec.ok) throw new StoreMigrationRefused(row, 'spec', JSON.stringify(spec.error));
+  if (!spec.ok) {
+    // Schema 17 let two data blocks mount one block, which the live layout check refuses: such a report is not written.
+    const { error } = spec;
+    if (error.rule === 'duplicate_block_id' && /^elements\[\d+\]\.props\.blockId$/.test(error.field)) return { dropped: 'duplicate_block_id' };
+    throw new StoreMigrationRefused(row, 'spec', JSON.stringify(error));
+  }
   const copies = new Map<string, Record<string, unknown>>();
   for (const copy of items) if (isPlainObject(copy) && typeof copy.ref === 'string' && isPlainObject(copy.item)) copies.set(copy.ref, copy.item);
   const attempts = new Map(payload.blocks.map(block => [block.blockId, block.attempts]));

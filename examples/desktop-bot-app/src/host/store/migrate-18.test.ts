@@ -333,6 +333,31 @@ describe('migrateHostStore', () => {
     }
   });
 
+  it('drops a report that mounts one block twice, as schema 17 allowed, and the store still opens', () => {
+    const [payload, items] = oldReport([good]);
+    const twice = JSON.parse(payload);
+    twice.spec.elements[0].children.push('d0_again');
+    twice.spec.elements.push({ id: 'd0_again', type: 'data_block', props: { blockId: 'b_0', emphasis: 'compact' } });
+    const file = store17([[1, JSON.stringify({ ...finance, id: 'w1' })]], [[2, 1, JSON.stringify(twice), items]]);
+    const logged: unknown[][] = [];
+    const log = console.error;
+    console.error = (...line: unknown[]) => { logged.push(line); };
+    try {
+      migrateHostStore(file, NEW_SCHEMA, convertStoreRows);
+    } finally {
+      console.error = log;
+    }
+    expect(logged).toHaveLength(1);
+    expect(/\br2\b.*\(duplicate_block_id\)$/.test(String(logged[0]![0]))).toBe(true);
+    const migrated = new DatabaseSync(file, { readOnly: true });
+    try {
+      expect(migrated.prepare('SELECT count(*) AS n FROM reports').get()).toEqual({ n: 0 });
+      expect(migrated.prepare(`SELECT value FROM meta WHERE key = 'schema'`).get()).toEqual({ value: 18 });
+    } finally {
+      migrated.close();
+    }
+  });
+
   it('keeps the original store and WAL when report admission unexpectedly throws', () => {
     const file = store17([[1, JSON.stringify({ ...finance, id: 'w1' })]], [[2, 1, ...oldReport([good])]],
       "INSERT INTO artifact_saves VALUES ('drive', 'b', 'r2', 'report_pdf', 'f2');");
