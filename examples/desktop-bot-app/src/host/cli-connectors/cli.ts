@@ -43,13 +43,44 @@ export interface CliResult {
 
 export type RunCli = (args: readonly string[], options: RunOptions) => Promise<CliResult>;
 
+// Only the local process launcher can certify that no child started. Vendor status, exit codes,
+// stderr and arbitrary errors carrying an ENOENT code cannot establish that fact.
+class LaunchFailed extends Error {}
+
+/** Count every call so a failed second step cannot erase evidence of a possible earlier write. */
+export function trackCliWrite(run: RunCli) {
+  let calls = 0;
+  let failure: LaunchFailed | undefined;
+  const tracked: RunCli = async (args, options) => {
+    calls++;
+    try { return await run(args, options); }
+    catch (error) {
+      if (error instanceof LaunchFailed) failure = error;
+      throw error;
+    }
+  };
+  return { run: tracked, neverStarted: (error: unknown) => calls === 1 && failure !== undefined && error === failure };
+}
+
 function execute(command: string, args: readonly string[], env: NodeJS.ProcessEnv, options: RunOptions): Promise<CliResult> {
   return new Promise((resolve, reject) => {
     let result!: CliResult;
-    const child = execFile(command, [...args], {
+    const launch = () => execFile(command, [...args], {
       env, cwd: options.cwd, signal: options.signal, windowsHide: true, maxBuffer: 1024 * 1024,
     }, (error, stdout, stderr) => {
       result = { ok: error === null, stdout, stderr };
+    });
+    let child: ReturnType<typeof launch>;
+    try { child = launch(); }
+    catch (error) {
+      // Some native spawn errors (for example E2BIG) throw before returning a ChildProcess.
+      if ((error as NodeJS.ErrnoException).syscall === 'spawn') throw new LaunchFailed();
+      throw error;
+    }
+    let started = false;
+    child.once('spawn', () => { started = true; });
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      if (!started && child.pid === undefined && error.syscall === `spawn ${command}`) reject(new LaunchFailed());
     });
     // execFile reports an abort before the child exits. Wait until the CLI can no longer write its login state.
     child.once('close', () => {
@@ -65,8 +96,8 @@ function execute(command: string, args: readonly string[], env: NodeJS.ProcessEn
         for (const line of lines) options.onStderr!(line.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trim());
       });
     }
-    child.stdin!.on('error', () => { /* Child exit supplies the authoritative result. */ });
-    child.stdin!.end(options.input);
+    child.stdin?.on('error', () => { /* Child exit supplies the authoritative result. */ });
+    child.stdin?.end(options.input);
   });
 }
 

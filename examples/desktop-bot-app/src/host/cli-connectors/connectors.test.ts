@@ -1,12 +1,13 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { CLI_CONNECTOR_MISSING, CLI_CONNECTOR_SAVE_PENDING, type CliConnectorId, type CliSaveParams } from '../../bridge/domains/cli-connectors.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CLI_CONNECTOR_MISSING, CLI_CONNECTOR_SAVE_PENDING, type CliConnectorId } from '../../bridge/domains/cli-connectors.ts';
 import type { HostBridgeEvent } from '../../bridge/protocol.ts';
 import { createCliConnectorDomain, createCliConnectors } from './domain.ts';
 import pins from './pins.json' with { type: 'json' };
-import type { StoredCliArtifact } from './service.ts';
+import { HostStore } from '../store/store.ts';
+import { feishuCli } from './vendors.ts';
 
 const fake = String.raw`const fs = require('node:fs');
 const path = require('node:path');
@@ -22,6 +23,7 @@ const fail = () => { console.error('/private/local-path vendor command private-d
 const [area, verb] = args;
 fs.appendFileSync(flag('calls'), JSON.stringify(args) + '\n');
 if (area === 'auth' && verb === 'status') {
+  if (has('remove-after-status')) fs.renameSync(process.argv[1], flag('parked'));
   if (lark && !has('configured')) {
     console.error(JSON.stringify({ok:false,error:{type:'config',subtype:'not_configured'}}));
     process.exit(3);
@@ -91,6 +93,7 @@ if (area === 'auth' && verb === 'status') {
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!();
+  vi.restoreAllMocks();
 });
 
 async function fixture(id: CliConnectorId) {
@@ -101,25 +104,19 @@ async function fixture(id: CliConnectorId) {
   const pkg = path.join(prefix, 'lib', 'node_modules', pin.package);
   await mkdir(path.join(pkg, pin.nativeDirectory), { recursive: true });
   await writeFile(path.join(pkg, 'package.json'), JSON.stringify({ version: pin.version }));
-  await writeFile(path.join(pkg, pin.nativeDirectory, pin.binary), `#!${process.execPath}\n${fake}`, { mode: 0o700 });
+  const executable = path.join(pkg, pin.nativeDirectory, pin.binary);
+  await writeFile(executable, `#!${process.execPath}\n${fake}`, { mode: 0o700 });
   const events: HostBridgeEvent[] = [];
-  const artifactKey = (connector: string, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>) =>
-    JSON.stringify([connector, account, artifact.artifactId, artifact.format]);
-  const mapping = new Map<string, StoredCliArtifact | null>();
-  const cliConnectors = createCliConnectors(root, {
-    cliArtifactSave: (connector, account, artifact) => mapping.get(artifactKey(connector, account, artifact)),
-    reserveCliArtifactSave: (connector, account, artifact) => {
-      const key = artifactKey(connector, account, artifact);
-      if (mapping.has(key)) return false;
-      mapping.set(key, null);
-      return true;
-    },
-    putCliArtifactSave: (connector, account, artifact, remote) => { mapping.set(artifactKey(connector, account, artifact), remote); },
-  }, event => events.push(event));
+  const store = HostStore.open(':memory:');
+  cleanups.push(async () => store.close());
+  const reserve = vi.spyOn(store, 'reserveCliArtifactSave');
+  const release = vi.spyOn(store, 'releaseCliArtifactSave');
+  const cliConnectors = createCliConnectors(root, store, event => events.push(event));
   const domain = await createCliConnectorDomain({ cliConnectors });
   cleanups.push(() => domain.close!());
   return {
-    root, events, domain, mapping,
+    root, events, domain, store, reserve, release, executable,
+    restoreCli: () => rename(path.join(prefix, 'parked'), executable),
     removeFlag: (name: string) => rm(path.join(prefix, name)),
     mark: (name: string) => writeFile(path.join(prefix, name), ''),
     read: (name: string) => readFile(path.join(prefix, name), 'utf8'),
@@ -222,8 +219,77 @@ describe.skipIf(process.platform === 'win32')('official CLI connectors', () => {
     expect(await h[`${id}.view`](undefined)).toEqual({ state: 'none' });
     await expect(h[`${id}.save`]({ artifactId: 'w1', format: 'html', title: 'Page', content: 'test', rev: 1 }))
       .rejects.toMatchObject({ code: 'method_failed', message: CLI_CONNECTOR_MISSING });
-    expect(f.mapping.size).toBe(0);
+    expect(f.reserve).not.toHaveBeenCalled();
     await expect(f.calls()).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each(['feishu', 'dingtalk'] as const)('releases only the unstarted %s create and allows an explicit retry', async id => {
+    const f = await fixture(id);
+    await f.mark('configured');
+    await f.mark('signed-in');
+    const h = f.domain.handlers;
+    const artifact = { artifactId: 'w1', format: id === 'feishu' ? 'markdown' : 'html' } as const;
+    const input = { ...artifact, title: 'Page', content: 'body', rev: 1 };
+    // Status succeeds but the executable disappears before execFile launches the write.
+    await f.mark('remove-after-status');
+    await expect(h[`${id}.save`](input)).rejects.toMatchObject({
+      code: 'method_failed', message: 'The connector CLI could not start. Ask the owner to check the installation and try again.',
+    });
+    expect(f.release).toHaveReturnedWith(true);
+    await f.removeFlag('remove-after-status');
+    await f.restoreCli();
+    expect(await h[`${id}.saved`](artifact)).toBeNull();
+    await h[`${id}.save`](input);
+    expect(await h[`${id}.saved`](artifact)).toMatchObject({ rev: 1 });
+    expect((await f.calls()).filter(args => args[0] !== 'auth')).toHaveLength(1);
+
+    await f.mark('remove-after-status');
+    await expect(h[`${id}.save`]({ ...input, rev: 2 })).rejects.toMatchObject({ code: 'method_failed' });
+    expect(f.release).toHaveBeenCalledTimes(1);
+    await f.removeFlag('remove-after-status');
+    await f.restoreCli();
+    expect(await h[`${id}.saved`](artifact)).toMatchObject({ rev: 1 });
+  });
+
+  it('keeps a reservation pending if no launch occurred but the store cannot release it', async () => {
+    const f = await fixture('dingtalk');
+    await f.mark('signed-in');
+    await f.mark('remove-after-status');
+    f.release.mockImplementationOnce(() => { throw new Error('private store path'); });
+    const h = f.domain.handlers;
+    const input = { artifactId: 'w1', format: 'markdown', title: 'Page', content: 'body', rev: 1 } as const;
+    await expect(h['dingtalk.save'](input)).rejects.toMatchObject({ code: 'method_failed', message: CLI_CONNECTOR_SAVE_PENDING });
+    expect(f.release).toHaveBeenCalledTimes(1);
+    await f.removeFlag('remove-after-status');
+    await f.restoreCli();
+    await expect(h['dingtalk.save'](input)).rejects.toMatchObject({ code: 'method_failed', message: CLI_CONNECTOR_SAVE_PENDING });
+    expect((await f.calls()).filter(args => args[0] !== 'auth')).toHaveLength(0);
+  });
+
+  it.each(['later spawn', 'adapter ENOENT', 'receipt ENOENT'])('keeps a possible write pending on %s failure', async failure => {
+    const f = await fixture('feishu');
+    await f.mark('configured');
+    await f.mark('signed-in');
+    const h = f.domain.handlers;
+    const input = { artifactId: 'w1', format: 'markdown', title: 'Page', content: 'body', rev: 1 } as const;
+    if (failure !== 'receipt ENOENT') {
+      const document = feishuCli.document;
+      vi.spyOn(feishuCli, 'document').mockImplementationOnce(async (...args) => {
+        await document(...args);
+        if (failure === 'adapter ENOENT') {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT', syscall: `spawn ${f.executable}` });
+        }
+        await rm(f.executable);
+        return document(...args);
+      });
+    } else {
+      vi.spyOn(f.store, 'putCliArtifactSave').mockImplementationOnce(() => {
+        throw Object.assign(new Error('private local file'), { code: 'ENOENT', syscall: 'spawn' });
+      });
+    }
+    await expect(h['feishu.save'](input)).rejects.toMatchObject({ code: 'method_failed', message: CLI_CONNECTOR_SAVE_PENDING });
+    expect(await f.read('document-body')).toBe('body');
+    expect(f.release).not.toHaveBeenCalled();
   });
 
   it.each(['feishu', 'dingtalk'] as const)('retries a %s staging error and updates only the confirmed target after a failed overwrite', async id => {
@@ -236,7 +302,7 @@ describe.skipIf(process.platform === 'win32')('official CLI connectors', () => {
     const scratch = path.join(f.root, 'host', 'connector-staging');
     await writeFile(scratch, 'blocked');
     await expect(h[`${id}.save`](input)).rejects.toMatchObject({ code: 'method_failed', message: 'The connector could not complete this request.' });
-    expect(f.mapping.size).toBe(0);
+    expect(f.reserve).not.toHaveBeenCalled();
     await rm(scratch);
     await h[`${id}.save`](input);
     await f.mark('fail-upload');

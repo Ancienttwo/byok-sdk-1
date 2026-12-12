@@ -1850,6 +1850,13 @@ export class HostStore {
       .run(connector, account, artifact.artifactId, artifact.format, artifact.rev).changes === 1;
   }
 
+  /** Only when the launcher proved no write process started. Never discard a confirmed receipt. */
+  releaseCliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>): boolean {
+    return this.db.prepare(`DELETE FROM cli_artifact_saves WHERE connector = ? AND account = ? AND artifact_id = ? AND format = ?
+      AND rev = ? AND remote_id = '' AND url IS NULL`)
+      .run(connector, account, artifact.artifactId, artifact.format, artifact.rev).changes === 1;
+  }
+
   /** undefined: never attempted. null: outcome unknown. Only a confirmed receipt carries an ID. */
   cliArtifactSave(connector: CliConnectorId, account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifactSave | null | undefined {
     const row = this.db.prepare(`SELECT remote_id AS id, url, rev FROM cli_artifact_saves WHERE connector = ? AND account = ? AND artifact_id = ? AND format = ?`)

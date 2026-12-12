@@ -4,7 +4,7 @@ import {
   CLI_CONNECTOR_MISSING, CLI_CONNECTOR_SAVE_PENDING,
   type CliAuthProgress, type CliConnectionState, type CliConnectorView, type CliLoginMode, type CliSaveParams,
 } from '../../bridge/domains/cli-connectors.ts';
-import type { managedCli } from './cli.ts';
+import { trackCliWrite, type managedCli } from './cli.ts';
 import { SignInExpiredError, type Account, type CliStatus, type ConnectorCli, type SavedRemote } from './vendors.ts';
 
 export interface StoredCliArtifact extends SavedRemote {
@@ -14,11 +14,16 @@ export interface StoredCliArtifact extends SavedRemote {
 export interface ArtifactSaves {
   get(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>): StoredCliArtifact | null | undefined;
   reserve(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>): boolean;
+  release(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format' | 'rev'>): boolean;
   put(account: string, artifact: Pick<CliSaveParams, 'artifactId' | 'format'>, remote: StoredCliArtifact): void;
 }
 
 export class CliSavePendingError extends Error {
   constructor() { super(CLI_CONNECTOR_SAVE_PENDING); }
+}
+
+export class CliLaunchError extends Error {
+  constructor() { super('The connector CLI could not start. Ask the owner to check the installation and try again.'); }
 }
 
 export class CliMissingError extends Error {
@@ -206,6 +211,7 @@ export class CliConnectorService {
       if (automatic && existing && existing.rev >= input.rev) return existing;
       await mkdir(this.scratchRoot, { recursive: true, mode: 0o700 });
       const cwd = await mkdtemp(path.join(this.scratchRoot, 'artifact-'));
+      const write = trackCliWrite(this.cli.run);
       let reserved = false;
       try {
         const file = `artifact.${input.format}`;
@@ -221,12 +227,18 @@ export class CliConnectorService {
           if (!reserved) throw new CliSavePendingError();
         }
         const remote = input.format === 'markdown'
-          ? await this.vendor.document(this.cli.run, account, input, existing, cwd, signal)
-          : await this.vendor.upload(this.cli.run, account, file, `${input.title}.${input.format}`, existing, cwd, signal);
+          ? await this.vendor.document(write.run, account, input, existing, cwd, signal)
+          : await this.vendor.upload(write.run, account, file, `${input.title}.${input.format}`, existing, cwd, signal);
         const stored: StoredCliArtifact = { ...remote, rev: input.rev };
         this.artifacts.put(account.key, input, stored);
         return stored;
       } catch (error) {
+        if (reserved && write.neverStarted(error)) {
+          let released = false;
+          try { released = this.artifacts.release(account.key, input); }
+          catch { /* The reservation may still be present. Do not recommend retrying. */ }
+          if (released) throw new CliLaunchError();
+        }
         if (reserved) throw new CliSavePendingError();
         throw error;
       } finally {
