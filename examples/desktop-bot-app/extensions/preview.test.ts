@@ -3,7 +3,7 @@ import { inspectOperation, type HostEvidence, type Operation } from './preview.t
 
 const write = {
   id: 'feishu.save', location: 'device', protocol: 'cli', custody: 'device', effect: 'write',
-  needs: ['renderer'], recovery: 'read-back',
+  needs: ['renderer'], recovery: 'confirm',
 } as const satisfies Operation;
 const host = {
   id: 'feishu.save', location: 'device', protocol: 'cli', custody: 'device', effect: 'write',

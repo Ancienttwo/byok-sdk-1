@@ -17,6 +17,16 @@ describe('optional TypeScript example', () => {
       example: true, dryRun: true, operation: { id: 'renewals_due' },
       entries: { person: { ready: true }, bot: { visible: false }, routine: { visible: false } },
     });
+    const op = JSON.parse(demo.stdout).operation;
+    const preview = run(['extensions/inspect.ts', '--stdin'], JSON.stringify([op, {
+      id: op.id, location: 'device', protocol: 'mcp', custody: 'none', effect: 'read',
+      source: 'tenant', available: true, enabled: true, environment: ['runtime'], grants: { routine: true },
+    }]));
+    expect(preview.status, preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout)).toMatchObject({
+      dryRun: true, source: 'tenant',
+      entries: { person: { visible: false }, bot: { visible: false }, routine: { ready: true } },
+    });
     for (const input of ['private text', '[{"command":"private text"},{}]']) {
       const rejected = run(['extensions/inspect.ts', '--stdin'], input);
       expect(rejected.status).toBe(2);
