@@ -20,15 +20,15 @@ import { ProgressCount, StatusGlyph } from "../threads/StatusGlyph.tsx";
 import { progressLabel, statusLine, threadErrorText, threadFacts, threadName } from "../threads/copy.ts";
 import type { MentionTarget } from "../threads/mention.ts";
 import { createCommand } from "./command.ts";
-import { EvidenceList } from "../threads/Evidence.tsx";
 import { Composer } from "./Composer.tsx";
 import { Transcript } from "./Transcript.tsx";
 import { Button, Icon, Input, Spinner } from "../../ui/index.ts";
 
 /**
  * One thread's conversation and its message field (DESIGN.md §23, §24): the centre's `main`, or a thread in the right
- * panel's Threads tab, where the owner talks to that thread directly (owner 2026-12-08). A closed thread offers Reopen in
- * place of the composer. Showing a thread that is ready for review marks it viewed (ADR-057 D6).
+ * panel's Threads tab, where the owner talks to that thread directly (owner 2026-12-08). A closed thread says so above its
+ * composer, with Reopen: a message to a closed thread reopens it and then sends (ADR-057 D7). Showing a thread that is
+ * ready for review marks it viewed (ADR-057 D6).
  */
 export function ThreadChat(props: { bot: BotView; current: ThreadView; testID: string; class: string }) {
   markViewedWhileShown(() => props.current);
@@ -45,20 +45,19 @@ export function ThreadChat(props: { bot: BotView; current: ThreadView; testID: s
         forwardTargets={current().forwardTargets}
       />
       <View class="shrink-0 gap-3">
-        <If
-          when={current().thread.state === "open"}
-          else={<ClosedThread thread={current()} archived={props.bot.archived} />}
-        >
-          <Composer
-            botId={current().botId}
-            threadId={current().threadId}
-            mentionTargets={mentionTargets(current())}
-            cancellable={current().cancellable}
-            archived={props.bot.archived}
-            hostRunning={hostReady()}
-            bot={props.bot}
-          />
+        <If when={current().thread.state === "closed"}>
+          <ClosedThread thread={current()} archived={props.bot.archived} />
         </If>
+        <Composer
+          botId={current().botId}
+          threadId={current().threadId}
+          closed={current().thread.state === "closed"}
+          mentionTargets={mentionTargets(current())}
+          cancellable={current().cancellable}
+          archived={props.bot.archived}
+          hostRunning={hostReady()}
+          bot={props.bot}
+        />
       </View>
     </View>
   );
@@ -272,9 +271,6 @@ function ThreadRow(props: { current: ThreadView }) {
           </If>
         </View>
       </If>
-      <If when={thread().evidence}>
-        {(evidence) => <View class="pl-11 pr-4 pb-2"><EvidenceList evidence={evidence()} testID="conv-thread-evidence" /></View>}
-      </If>
       <If when={thread().parent}>
         {(parent) => (
           <View class="flex-row items-center gap-1 pl-11 pr-4 pb-2">
@@ -301,7 +297,7 @@ function ThreadRow(props: { current: ThreadView }) {
   );
 }
 
-/** A closed thread's place for the composer: it takes no input until Reopen (ADR-057 D4a). */
+/** A closed thread's line above the composer (ADR-057 D7): a message reopens it, and Reopen reopens it without one. */
 function ClosedThread(props: { thread: ThreadView; archived: boolean }) {
   const command = createCommand(threadErrorText);
   return (
