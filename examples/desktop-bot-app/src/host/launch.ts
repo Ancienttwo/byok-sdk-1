@@ -28,7 +28,6 @@ import { OUTLOOK_MCP_COMMAND } from './outlook/protocol.ts';
 import { runPageMcpServer } from './pages/mcp-server.ts';
 import { PAGE_MCP_COMMAND } from './pages/protocol.ts';
 import { runWidgetMcpServer } from './widgets/mcp-server.ts';
-import { MARKET_DATA_MCP_COMMAND, marketDataToolset, marketSnapshotSources, runMarketDataMcpServer } from './market-data/mcp-server.ts';
 import { WIDGET_MCP_COMMAND } from './widgets/protocol.ts';
 import { runEffectsRunner } from '../effects/runner/main.ts';
 import { platformSecretStore } from './keys/secret-store.ts';
@@ -218,18 +217,14 @@ async function resolveCompositionExtensions(
   return pickCompositionExtensions(extensions);
 }
 
-/** Runs this process as the SDK helper, market data or widget MCP server, effects runner, keys/recovery command or fork argv role its argv names; otherwise as the Host, exiting 0 once it closed. */
+/** Runs this process as the SDK helper, built-in MCP server, effects runner, keys/recovery command or fork argv role its argv names; otherwise as the Host, exiting 0 once it closed. */
 export async function runDesktopHost(
   exit: (code: number) => void,
   extensions: DesktopHostExtensions = {},
 ): Promise<void> {
   if (await runSdkReservedHelperCommand()) return;
   const args = process.argv.slice(2);
-  // The market data, widget and pages MCP servers and the effects runner need no Host layout: the runner's paths arrive in its `open` message.
-  if (args[0] === MARKET_DATA_MCP_COMMAND) {
-    exit(await runMarketDataMcpServer(args.slice(1)));
-    return;
-  }
+  // The built-in MCP servers and the effects runner need no Host layout: the runner's paths arrive in its `open` message.
   if (args[0] === WIDGET_MCP_COMMAND) {
     exit(await runWidgetMcpServer(args.slice(1)));
     return;
@@ -307,20 +302,17 @@ export async function runDesktopHost(
     exit(await runRestoreCommand(args, { layout }));
     return;
   }
-  if (args.length > 0 && extensions.runArgvRole !== undefined) {
-    const roleExit = await extensions.runArgvRole({ ...extensionContext(), args });
-    if (roleExit !== undefined) {
-      exit(roleExit);
-      return;
-    }
+  // A stale helper invocation must never start a second supervisor after an extension is removed.
+  if (args.length > 0) {
+    const roleExit = await extensions.runArgvRole?.({ ...extensionContext(), args });
+    exit(roleExit ?? 1);
+    return;
   }
   const compositionExtensions = await resolveCompositionExtensions(extensions, extensionContext());
   const sdkHosting = sdkHostingOf();
   const { executable, entry } = sdkHosting.helperHost;
   await superviseHost({
     ...compositionExtensions,
-    snapshotSources: [...marketSnapshotSources, ...(compositionExtensions.snapshotSources ?? [])],
-    productToolsets: [marketDataToolset(executable, entry === undefined ? [] : [entry]), ...(compositionExtensions.productToolsets ?? [])],
     productId: brand.productId,
     productName: brand.productName,
     releaseVersion: manifest.version,

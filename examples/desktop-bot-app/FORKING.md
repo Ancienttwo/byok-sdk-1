@@ -83,14 +83,29 @@ The invariants `Conversation` relies on:
 
 When the authority cannot be reached, the command fails and the UI shows the error. Do not keep a local copy as a second authority. K8's README sections "External team authority" and "External history authority" ([`packages/bot-collaboration/README.md`](../../packages/bot-collaboration/README.md)) define the K8 side of this contract.
 
+### Optional product tools
+
+The reference `extensions/host.ts` registers Market data through `runArgvRole` for MCP re-entry and
+`createExtensions` for the toolset and its trusted snapshot sources. Replace the entire file with
+`export default {};` to omit the product extension, or supply your own declarations. Keep the command,
+toolset and snapshot sources together. The supervisor starts without arguments. An unclaimed
+command exits with status 1. For localized labels and descriptions, define
+`productToolset.<id>.label` and `productToolset.<id>.description` in `nsh-app/brand/locales/`.
+Untranslated rows use the text from the Host.
+
+A new selectable default fills an available slot on each existing Bot once. Turning off the default
+while retaining the toolset preserves selections. Withdrawing it detaches the formerly seeded id
+from active Bots before new work starts. Frozen work keeps its original requirements. If you restore
+the extension, existing Bots must opt back in. New Bots still receive the declared defaults.
+
 ### Verified finance widgets
 
 Declare each trusted data producer in `extensions/host.ts` through the Host composition option
 `snapshotSources`, for example `[{ toolsetId: 'research', server: 'quotes', tool: 'get_history' }]`.
 Use a product-reserved toolset with direct exposure. The Host matches the frozen task binding
 and the exact server and tool on every render. Only register tools that supply their own data.
-A read permission alone does not establish a source. The bundled market-data tools with a
-widget projection are already registered. See [ADR-068 D3.3](../../docs/adr/ADR-0068-gen-ui-a2ui.md).
+A read permission alone does not establish a source. The reference extension registers only
+Market data tools that supply a widget projection. See [ADR-068 D3.3](../../docs/adr/ADR-0068-gen-ui-a2ui.md).
 
 ## 4. Following SDK upgrades
 

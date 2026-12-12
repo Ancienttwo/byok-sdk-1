@@ -1,4 +1,4 @@
-import { formattingLocale, t } from "../../i18n.ts";
+import { formattingLocale, productToolsetText, t } from "../../i18n.ts";
 import { signal, Text, View } from "nsh";
 import { bridge, toBridgeCallError } from "../../bridge.ts";
 import { permissionsView, reloadPermissionsView } from "../../store.ts";
@@ -56,7 +56,7 @@ type Access = (typeof ACCESS_ORDER)[number];
 function toolName(row: HostToolView, view: PermissionRulesView): string {
   if (row.family !== "product") return t(`permissions.tool.${row.server}/${row.tool}`);
   const toolset = view.productToolsets.find((entry) => entry.id === row.toolsetId);
-  return `${toolset?.label ?? row.toolsetId} · ${row.tool}`;
+  return `${productToolsetText(row.toolsetId, "label", toolset?.label ?? row.toolsetId)} · ${row.tool}`;
 }
 
 const list = (names: readonly string[]) => new Intl.ListFormat(formattingLocale(), { style: "short", type: "conjunction" }).format(names);
@@ -155,7 +155,7 @@ export function ProductTools(props: { view: PermissionRulesView }) {
   return (
     <Each of={props.view.productToolsets} key={(toolset) => toolset.id}>
       {(toolset) => (
-        <Section testID={`permissions-product-${toolset().id}`} title={toolset().label} kind="bare">
+        <Section testID={`permissions-product-${toolset().id}`} title={productToolsetText(toolset().id, "label", toolset().label)} kind="bare">
           <ProductToolsetRow toolset={toolset()} />
           <ToolGroups
             view={props.view}

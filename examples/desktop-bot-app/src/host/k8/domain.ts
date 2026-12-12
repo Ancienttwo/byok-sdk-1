@@ -95,7 +95,7 @@ export async function createK8Domain(context: HostContext): Promise<HostDomain<B
   };
   try {
     catalog = catalogOf(await context.profiles.load());
-    for (const id of toolsets.defaultToolsetIds) store.initializeDefaultToolset(id);
+    store.syncDefaultToolsets(toolsets.defaultToolsetIds, toolsets.selectableProductIds);
     // The dreaming setting applies from this start on; a damaged settings file stops the Host here.
     const settings = await settingsStore(settingsFile(context.hostStorageRoot)).read();
     conversation = opened = await Conversation.open({

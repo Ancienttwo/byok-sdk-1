@@ -1,7 +1,6 @@
 import { Text, View } from "nsh";
-import { MARKET_DATA_TOOLSET_ID } from "../../../../src/host/market-data/identity.ts";
 import type { ToolsetRegistryView, ToolsetView } from "../../../../src/bridge/domains/settings.ts";
-import { t } from "../../i18n.ts";
+import { productToolsetText, t } from "../../i18n.ts";
 import { SheetSection } from "./SheetSection.tsx";
 import { Badge, type BadgeVariant, Button, Card, Checkbox, Spinner } from "../../ui/index.ts";
 
@@ -69,13 +68,13 @@ export function BotToolsPanel(props: {
                   <View class="min-h-11 px-3 py-1.5 gap-0.5">
                     <Checkbox
                       testID={`conv-toolset-${toolset().id}`}
-                      label={toolset().id === MARKET_DATA_TOOLSET_ID ? t("profile.marketData") : toolset().label}
+                      label={productToolsetText(toolset().id, "label", toolset().label)}
                       checked={props.selected.includes(toolset().id)}
                       disabled={props.disabled || props.loading}
                       onChange={(checked) => props.onToggle(toolset().id, checked)}
                     />
                     <Text class="text-xs pl-6 text-muted-foreground">
-                      {toolset().id === MARKET_DATA_TOOLSET_ID ? t("profile.marketDataDescription") : toolset().description}
+                      {productToolsetText(toolset().id, "description", toolset().description ?? "")}
                     </Text>
                   </View>
                 )}

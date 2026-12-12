@@ -1,7 +1,7 @@
 import { addTranslations } from "nsh/i18n";
 import { expect, test } from "nsh/test";
 import type { RoleLocale } from "../../src/host/conversation/catalog.ts";
-import { APP_LOCALES, languageOptions, lookup, t, tCount } from "./i18n.ts";
+import { APP_LOCALES, languageOptions, lookup, productToolsetText, t, tCount } from "./i18n.ts";
 import en from "../locales/en.json";
 import hans from "../locales/zh-Hans.json";
 import hant from "../locales/zh-Hant.json";
@@ -100,6 +100,13 @@ test("a missing translation uses English and an unknown key stays visible in dev
   addTranslations({ en: { "test.englishOnly": "English text" } });
   expect(lookup("test.englishOnly", { locale: "zh-Hans" })).toBe("English text");
   expect(t("test.unknown")).toBe("en.test.unknown");
+});
+
+test("product toolset labels use the locale dictionary with Host wording for untranslated products", () => {
+  addTranslations({ en: { "productToolset.test-row.label": "Branded label" } });
+  expect(productToolsetText("test-row", "label", "Original")).toBe("Branded label");
+  expect(productToolsetText("test-row", "description", "From the Host")).toBe("From the Host");
+  expect(productToolsetText("test-absent", "description", "")).toBe("");
 });
 
 test("tCount picks the one or the other form, and every locale carries both (#2698)", () => {

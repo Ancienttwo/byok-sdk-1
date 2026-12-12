@@ -299,9 +299,13 @@ export class McpToolsetsController {
     return { ok: false, code: 'mcp_toolset_revision_conflict', message: 'The MCP toolset registry changed. Reload it and try again.' };
   }
 
+  get selectableProductIds(): readonly string[] {
+    return this.selectableProducts.map(({ id }) => id);
+  }
+
   /** Selectable toolset ids currently committed for Bots: product selectable ids first, then saved custom toolsets. */
   botToolsetIds(): readonly string[] {
-    return [...this.selectableProducts.map(({ id }) => id), ...Object.keys(this.current.toolsets).sort()];
+    return [...this.selectableProductIds, ...Object.keys(this.current.toolsets).sort()];
   }
 
   /** Validate the effective selection while holding the registry mutex. */

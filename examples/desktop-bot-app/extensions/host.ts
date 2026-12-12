@@ -1,9 +1,20 @@
 import type { DesktopHostExtensions } from '../src/host/launch.ts';
+import {
+  MARKET_DATA_MCP_COMMAND, marketDataToolset, marketSnapshotSources, runMarketDataMcpServer,
+} from '../src/host/market-data/mcp-server.ts';
 
-/**
- * Fork-owned Host extension point for custom re-entered argv roles and Host composition extensions.
- * Upstream ships an empty object; a fork replaces this file and keeps its extra modules under `extensions/`.
- */
-const hostExtension: DesktopHostExtensions = {};
+/** This product includes Market data. A fork can export {} to omit the service, command and trusted sources together. */
+const hostExtension: DesktopHostExtensions = {
+  runArgvRole({ args }) {
+    if (args[0] === MARKET_DATA_MCP_COMMAND) return runMarketDataMcpServer(args.slice(1));
+    return undefined;
+  },
+  createExtensions({ helperHost: { executable, entry } }) {
+    return {
+      productToolsets: [marketDataToolset(executable, entry === undefined ? [] : [entry])],
+      snapshotSources: marketSnapshotSources,
+    };
+  },
+};
 
 export default hostExtension;

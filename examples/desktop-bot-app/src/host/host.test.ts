@@ -209,21 +209,47 @@ async function createKeysStore041(file: string): Promise<void> {
 }
 
 describe('desktop Host composition', () => {
-  it('runs remote owner sends and answers cards and tool approvals through the desktop domains', { timeout: 30_000 }, async () => {
+  it.each(['fresh', 'seeded'])('runs remote owner sends, approvals and cancellation without a product extension (%s store)', { timeout: 60_000 }, async state => {
     await makeRoot();
     const runtime = new DesktopResultRuntime('codex');
     const adapters = vi.spyOn(runtimeAdapters, 'createRuntimeAdapters').mockReturnValue([runtime]);
     const input = vi.spyOn(BotCollaboration.prototype, 'input');
     onTestFinished(() => { adapters.mockRestore(); input.mockRestore(); });
+    const config = options();
+    const bot = { id: 'writer', name: 'Writer', role: 'Writes', persona: 'Short.', model: 'codex', autonomy: 'auto' as const };
+    const board = { botId: bot.id, threadId: null };
+    if (state === 'seeded') {
+      const enabled: HostCompositionOptions = { ...config, productToolsets: [{
+        id: 'market-data', label: 'Market data', attachment: 'selectable', defaultSelected: true,
+        config: { mcpServers: { 'market-data': exitingServer } },
+      }] };
+      const previous = await composeHost(enabled);
+      try {
+        const { handlers } = previous.domains;
+        const reader = { ...bot, id: 'reader', name: 'Reader' };
+        expect(await handlers['bot.save'](bot)).toBeNull();
+        expect(await handlers['bot.save'](reader)).toBeNull();
+        expect((await handlers['board.view'](board)).bots.map(row => row.toolsets)).toEqual([['market-data'], ['market-data']]);
+        const { revision } = await handlers['settings.toolsets'](undefined);
+        expect(await handlers['bot.save']({ ...reader, toolsets: [], toolsetsRevision: revision })).toBeNull();
+      } finally { await previous.close(); }
+      const restarted = await composeHost(enabled);
+      try {
+        const { bots } = await restarted.domains.handlers['board.view'](board);
+        expect(Object.fromEntries(bots.map(row => [row.id, row.toolsets ?? []]))).toEqual({ writer: ['market-data'], reader: [] });
+      } finally { await restarted.close(); }
+    }
     let remote!: RemoteBridgeHost;
-    const host = await composeHost({ ...options(), connect: { productAccount: pairedAccount(bridge => { remote = bridge; }) } });
+    const host = await composeHost({ ...config, connect: { productAccount: pairedAccount(bridge => { remote = bridge; }) } });
     try {
       await host.daemon.whenOpen({ signal: AbortSignal.timeout(5000) });
       const { handlers } = host.domains;
       await handlers['settings.setProviders']({ configuration: { coordinator: 'codex',
         overlays: { codex: { classification: { tier: 'fast', capabilities: ['coding'] } } } } });
-      const bot = { id: 'writer', name: 'Writer', role: 'Writes', persona: 'Short.', model: 'codex', autonomy: 'auto' as const };
+      expect((await handlers['permissions.view'](undefined)).productToolsets).toEqual([]);
+      expect((await handlers['settings.toolsets'](undefined)).productToolsets).toBeUndefined();
       expect(await remote.call('bot.save', bot)).toEqual({ ok: true, result: null });
+      expect((await handlers['board.view'](board)).bots.flatMap(row => row.toolsets ?? [])).toEqual([]);
       const threadId = mainThreadId(bot.id);
       const params = { actionId: 'remote-send', botId: bot.id, threadId, text: 'Hello', source: 'local', origin: 'cloud' };
       const sent = await remote.call('thread.send', params);
@@ -260,9 +286,18 @@ describe('desktop Host composition', () => {
       const decision = { cardId, decision: 'rejected' as const };
       expect(await remote.call('thread.decideCard', decision)).toEqual({ ok: true, result: null });
       expect(k8.snapshot().cards[cardId]?.state).toBe('rejected');
+      expect(k8.core.intent(turnId)!.execution.payload.requiredToolsets ?? []).not.toContain('market-data');
+      await handlers['thread.cancel']({ turnId });
+      await vi.waitFor(() => expect(k8.core.intent(turnId)?.conclusion).toBeDefined());
     } finally {
       await host.close();
     }
+    const reopened = await composeHost(config);
+    try {
+      const { handlers } = reopened.domains;
+      expect((await handlers['board.view'](board)).bots.flatMap(row => row.toolsets ?? [])).toEqual([]);
+      expect(await handlers['bot.save']({ ...bot, persona: 'More detail.' })).toBeNull();
+    } finally { await reopened.close(); }
   });
 
   it('attaches after the domains open and aborts and awaits the attachment before closing them', async () => {
@@ -400,7 +435,7 @@ describe('desktop Host composition', () => {
 
   it('dispatches custom argv roles after built-in roles and resolves lazy Host extensions without leaking hooks', async () => {
     await makeRoot();
-    expectTypeOf(hostExtension).toEqualTypeOf<DesktopHostExtensions>();
+    expectTypeOf(hostExtension).toMatchTypeOf<DesktopHostExtensions>();
     const argv = process.argv;
     const stdin = Object.getOwnPropertyDescriptor(process, 'stdin')!;
     const stdout = Object.getOwnPropertyDescriptor(process, 'stdout')!;
@@ -422,6 +457,16 @@ describe('desktop Host composition', () => {
         helperHost: { executable: process.execPath, entry },
       });
       expect(exitRole).toHaveBeenCalledExactlyOnceWith(42);
+      expect(createExtensions).not.toHaveBeenCalled();
+      expect(compose).not.toHaveBeenCalled();
+
+      // Neither omission nor a declined helper role should start the supervisor.
+      process.argv = [process.execPath, entry, 'withdrawn-role'];
+      for (const extensions of [{}, { runArgvRole, createExtensions }]) {
+        const unknown = vi.fn<(code: number) => void>();
+        await runDesktopHost(unknown, extensions);
+        expect(unknown).toHaveBeenCalledExactlyOnceWith(1);
+      }
       expect(createExtensions).not.toHaveBeenCalled();
       expect(compose).not.toHaveBeenCalled();
 
@@ -456,6 +501,8 @@ describe('desktop Host composition', () => {
         expect(compose).toHaveBeenCalledOnce();
         const composed = compose.mock.calls[0]![0];
         expect(composed.reportExtensions).toBe(defaultReportExtensions);
+        expect(composed.productToolsets).toBeUndefined();
+        expect(composed.snapshotSources).toBeUndefined();
         expect(composed.mcpToolRules).toEqual([{ server: 'fork-data', tool: 'query', access: 'read', decision: 'allow' }]);
         expect('runArgvRole' in composed).toBe(false);
         expect('createExtensions' in composed).toBe(false);

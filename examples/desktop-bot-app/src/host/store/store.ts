@@ -753,18 +753,40 @@ export class HostStore {
     });
   }
 
-  /** Materialize a new default in the roster once. Later edits use the ordinary Bot selection. */
-  initializeDefaultToolset(id: string): void {
+  /**
+   * Seed each product default once. On withdrawal, detach its selections before K8 freezes any new
+   * offers. A 0 marker remembers the withdrawal so a later user tool with that id is left alone and
+   * restoring the extension does not silently re-enable it. Unknown ids keep their ordinary refusal.
+   */
+  syncDefaultToolsets(defaults: readonly string[], selectable: readonly string[]): void {
     this.transaction(() => {
-      const insert = this.db.prepare('INSERT OR IGNORE INTO meta (key, value) VALUES (?, 1)').run(`default_toolset:${id}`);
-      if (insert.changes === 0) return;
+      const prefix = 'default_toolset:';
+      const markers = this.db.prepare('SELECT key, value FROM meta WHERE key GLOB ?').all(prefix + '*') as { key: string; value: number }[];
+      const seeded = new Map(markers.map(({ key, value }) => [key.slice(prefix.length), value]));
+      const added = defaults.filter(id => !seeded.has(id));
+      const removed = new Set<string>();
+      const available = new Set(selectable);
+      const mark = this.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value');
+      for (const id of added) mark.run(prefix + id, 1);
+      for (const [id, active] of seeded) {
+        const enabled = available.has(id) ? 1 : 0;
+        if (enabled === active) continue;
+        mark.run(prefix + id, enabled);
+        if (!enabled) removed.add(id);
+      }
+      if (!added.length && !removed.size) return;
       const bots = this.db.prepare('SELECT * FROM bots WHERE archived = 0').all() as BotRecord[];
       const update = this.db.prepare('UPDATE bots SET toolsets = ? WHERE id = ?');
       let changed = false;
       for (const bot of bots) {
         const current = decodeIds(bot, 'toolsets') ?? [];
-        if (current.includes(id) || current.length === USER_BOT_TOOLSETS_MAX) continue;
-        update.run(JSON.stringify(canonicalIds([...current, id])), bot.id);
+        const next = current.filter(id => !removed.has(id));
+        for (const id of added) {
+          if (next.length === USER_BOT_TOOLSETS_MAX) break;
+          if (!next.includes(id)) next.push(id);
+        }
+        if (sameList(current, next)) continue;
+        update.run(JSON.stringify(next.sort()), bot.id);
         changed = true;
       }
       if (changed) this.bumpRevision();
