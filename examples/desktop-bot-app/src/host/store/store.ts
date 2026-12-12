@@ -22,7 +22,8 @@ import { CLI_ARTIFACT_FORMATS, CLI_CONNECTORS, type CliConnectorId, type CliSave
 import type { SavedRemote } from '../cli-connectors/vendors.ts';
 import type {
   BotConnector, BotProfile, BotResource, BotRow, EffectShot, EffectShotOwner, HiddenRootKind, InputEntry, PageCaller, PageRecord,
-  ReportItemCopy, ReportItemId, ReportRecord, GroupProfile, GroupRow, Roster, TopicForwardKind, TopicForwardRow, TopicPostKind,
+  ReportItemCopy, ReportItemId, ReportRecord, GroupProfile, GroupRow, Roster, TopicDecision, TopicDecisionBy, TopicDecisionKind,
+  TopicDecisionRecord, TopicFileRow, TopicForwardKind, TopicForwardRow, TopicPostKind,
   TopicPostRecord, TopicRow, TopicBotRow, StagedReport, StandingRule, TranscriptEntry, TurnProjection, TurnRecord, WidgetActionSubmission,
   ReportWriteResult, WidgetCaller, WidgetRecord, WidgetSource,
 } from './types.ts';
@@ -63,6 +64,7 @@ const sqlEnum = (values: readonly string[]) => values.map(value => `'${value}'`)
 
 // Stores from other versions are refused under the start-fresh rule (ADR-057 D9).
 const SCHEMA_VERSION = 17;
+const CONFLICT_TOPIC_PREFIX = 'conflict_check_topic:';
 /**
  * `entries.thread_id`: an input or a clear names its thread, a reply has its Turn's. `entries.refused`: K8's refusal code
  * of an input it will never take (its thread closed, ADR-057 D4a). 
@@ -73,7 +75,9 @@ const SCHEMA_VERSION = 17;
  * call is that reply forwarded to the called Bot's `main` with bot authority (`topic_forwards`, keyed by the forward
  * Turn, whose id is its root). Those Turns' roots tie each Bot's replies and the threads it opens to the topic.
  * `topic_bots` are the Bots called into a topic, with the transcript `seq` up to which each one's replies were read for
- * calls. `topic_tags` are the hashtags of the owner's posts.
+ * calls. `topic_tags` are the hashtags of the owner's posts. `topic_decisions` holds every answered question, decided
+ * confirmation card, and resolved tool approval under a topic's roots so they survive K8 root retention. `topic_files`
+ * holds file paths touched by tool calls under a topic for cross-topic conflict checks.
  *
  * `bot_resources` (#2713): a Bot's linked folders and uploaded files, each path once per Bot; a file is read-only.
  *
@@ -139,6 +143,13 @@ CREATE TABLE topic_forwards (turn_id TEXT PRIMARY KEY, topic_id TEXT NOT NULL RE
 CREATE INDEX topic_forwards_topic ON topic_forwards (topic_id);
 CREATE TABLE topic_tags (topic_id TEXT NOT NULL REFERENCES topics (id), tag TEXT NOT NULL, PRIMARY KEY (topic_id, tag)) STRICT;
 CREATE INDEX topic_tags_tag ON topic_tags (tag);
+CREATE TABLE topic_decisions (id TEXT PRIMARY KEY, topic_id TEXT NOT NULL REFERENCES topics (id),
+  bot_id TEXT NOT NULL REFERENCES bots (id), kind TEXT NOT NULL CHECK (kind IN ('choice', 'text', 'approve', 'decline')),
+  question TEXT NOT NULL, answer TEXT NOT NULL, by TEXT NOT NULL CHECK (by IN ('owner', 'expiry', 'rule')),
+  consequence TEXT, at INTEGER NOT NULL) STRICT;
+CREATE INDEX topic_decisions_topic ON topic_decisions (topic_id, at, id);
+CREATE TABLE topic_files (topic_id TEXT NOT NULL REFERENCES topics (id), path TEXT NOT NULL, at INTEGER NOT NULL,
+  PRIMARY KEY (topic_id, path)) STRICT;
 CREATE TABLE hidden_roots (action_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL REFERENCES bots (id),
   kind TEXT NOT NULL CHECK (kind IN ('conflict_check'))) STRICT;
 CREATE INDEX hidden_roots_bot ON hidden_roots (bot_id);
@@ -381,6 +392,10 @@ interface TopicPostRow {
   ref_seq: number | null; at: number; delivered: number;
 }
 interface TopicBotRecord { topic_id: string; bot_id: string; called_by: string; joined: number; scanned: number }
+interface TopicDecisionRow {
+  id: string; topic_id: string; bot_id: string; kind: TopicDecisionKind; question: string; answer: string;
+  by: TopicDecisionBy; consequence: string | null; at: number;
+}
 
 const HIDDEN_ROOTS_SQL = `SELECT ein.turn_id FROM hidden_roots hr JOIN entries ein ON ein.action_id = hr.action_id WHERE ein.turn_id IS NOT NULL`;
 const VISIBLE_ENTRY_SQL = `NOT EXISTS (SELECT 1 FROM hidden_roots hr WHERE hr.action_id = e.action_id)
@@ -412,6 +427,18 @@ function topicPostOf(row: TopicPostRow): TopicPostRecord {
 
 function topicBotOf(row: TopicBotRecord): TopicBotRow {
   return { topicId: row.topic_id, botId: row.bot_id, calledBy: row.called_by, joined: row.joined, scanned: row.scanned };
+}
+
+function topicDecisionOf(row: TopicDecisionRow): TopicDecision {
+  return {
+    at: row.at,
+    botId: row.bot_id,
+    kind: row.kind,
+    question: row.question,
+    answer: row.answer,
+    by: row.by,
+    ...(row.consequence === null ? {} : { consequence: row.consequence }),
+  };
 }
 
 interface EntryRow {
@@ -1230,6 +1257,13 @@ export class HostStore {
       WHERE t.bot_id = ? ORDER BY t.seq, t.turn_id`).all(botId) as unknown as TurnRow[]).map(turnOf);
   }
 
+  /** One recorded Turn by id, or undefined. */
+  turn(turnId: string): TurnRecord | undefined {
+    const row = this.db.prepare(`SELECT t.*, e.text AS reply FROM turns t LEFT JOIN entries e ON e.kind = 'reply' AND e.turn_id = t.turn_id
+      WHERE t.turn_id = ?`).get(turnId) as TurnRow | undefined;
+    return row && turnOf(row);
+  }
+
   /** The `seq` of the thread's latest clear, or 0. Its rows below it are folded. */
   private clearSeq(threadId: string): number {
     return (this.db.prepare(`SELECT COALESCE(MAX(seq), 0) AS seq FROM entries WHERE thread_id = ? AND kind = 'clear'`).get(threadId) as { seq: number }).seq;
@@ -1493,8 +1527,24 @@ export class HostStore {
     return (this.db.prepare(`SELECT value FROM meta WHERE key = 'conflict_check_at'`).get() as { value: number }).value;
   }
 
-  setConflictCheckAt(at: number): void {
-    this.db.prepare(`UPDATE meta SET value = ? WHERE key = 'conflict_check_at'`).run(at);
+  /** Per-topic checkpoints while a bounded conflict check spans multiple sends. */
+  conflictCheckProgress(): Map<string, number> {
+    const rows = this.db.prepare('SELECT key, value FROM meta WHERE key GLOB ?')
+      .all(`${CONFLICT_TOPIC_PREFIX}*`) as Array<{ key: string; value: number }>;
+    return new Map(rows.map(row => [row.key.slice(CONFLICT_TOPIC_PREFIX.length), row.value]));
+  }
+
+  /** Advance only the submitted topics, or finish the entire pass and clear its partial checkpoints. */
+  setConflictCheckAt(at: number, partial?: readonly string[]): void {
+    this.transaction(() => {
+      if (partial) {
+        const mark = this.db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)');
+        for (const topicId of partial) mark.run(`${CONFLICT_TOPIC_PREFIX}${topicId}`, at);
+        return;
+      }
+      this.db.prepare(`UPDATE meta SET value = ? WHERE key = 'conflict_check_at'`).run(at);
+      this.db.prepare('DELETE FROM meta WHERE key GLOB ?').run(`${CONFLICT_TOPIC_PREFIX}*`);
+    });
   }
 
   /** What ties the Bot's `main` Turns to topics: the inputs of owner posts (by action id) and the forwards of Bot calls (by root). */
@@ -1524,7 +1574,41 @@ export class HostStore {
     return (this.db.prepare(`SELECT * FROM topics WHERE archived = 0 ORDER BY created, id`).all() as unknown as TopicRecord[]).map(topicOf);
   }
 
+  /** Records one decision for a topic keyed by its unique question, card, or tool-approval id; idempotent on id. */
+  recordTopicDecision(decision: TopicDecisionRecord): boolean {
+    const { changes } = this.db.prepare(
+      `INSERT INTO topic_decisions (id, topic_id, bot_id, kind, question, answer, by, consequence, at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (id) DO NOTHING`,
+    ).run(
+      decision.id, decision.topicId, decision.botId, decision.kind, decision.question, decision.answer,
+      decision.by, decision.consequence ?? null, decision.at,
+    );
+    return Number(changes) > 0;
+  }
 
+  /** Every recorded decision of a topic, oldest first. */
+  topicDecisions(topicId: string): TopicDecision[] {
+    return (this.db.prepare(`SELECT * FROM topic_decisions WHERE topic_id = ? ORDER BY at ASC, id ASC`)
+      .all(topicId) as unknown as TopicDecisionRow[]).map(topicDecisionOf);
+  }
+
+  /** Records file paths touched by tool calls under a topic, keeping the latest touch time per path. */
+  recordTopicFiles(topicId: string, paths: readonly string[]): void {
+    if (!paths.length) return;
+    this.transaction(() => {
+      const at = this.now();
+      const insert = this.db.prepare(`INSERT INTO topic_files (topic_id, path, at) VALUES (?, ?, ?)
+        ON CONFLICT (topic_id, path) DO UPDATE SET at = MAX(at, excluded.at)`);
+      for (const file of paths) insert.run(topicId, file, at);
+    });
+  }
+
+  /** File paths touched under a topic, sorted by path. */
+  topicFiles(topicId: string): TopicFileRow[] {
+    return (this.db.prepare(`SELECT path, at FROM topic_files WHERE topic_id = ? ORDER BY path ASC`)
+      .all(topicId) as Array<{ path: string; at: number }>).map(row => ({ path: row.path, at: row.at }));
+  }
 
   /** One Bot's resources, oldest first. An unknown or archived Bot is refused. */
   resources(botId: string): BotResource[] {
