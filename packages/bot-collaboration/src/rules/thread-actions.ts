@@ -6,7 +6,7 @@ import { discardThreadBatch, type Authority } from './coalesce.js';
 import { arbitrateCancel, cancellable, releaseRootBudget, rootBudgetExhausted, type DelegationState, type IntentFact, type Publish, type RootBudgetPolicy } from './delegation.js';
 import { observes, type AutonomyGate } from './autonomy.js';
 import { frame } from './frame.js';
-import { activeThreads, addThread, BOT_ACTIVE_THREADS_MAX, botThreadId, cutTitle, forwardRef, forwardTurnId, isMainThread, latestEndedTurn,
+import { activeThreads, addThread, BOT_ACTIVE_THREADS_MAX, botThreadId, closeWaitingOn, cutTitle, forwardRef, forwardTurnId, isMainThread, latestEndedTurn,
   lowerAuthority, openThreadOf, ownerThreadId, reactRef, REACTION_MAX_PER_MESSAGE, reactionEmoji, reactionMessageKey, routineThreadId,
   stateThreadFacts, THREAD_AUTO_CLOSE_MS, THREAD_MESSAGE_LIMIT, THREAD_OPEN_LIMIT, ThreadError, threadMessageText, threadMessageTurnId,
   threadOf, threadReason, threadStatus, threadTitle, type StateThreadFactsSlice, type Thread, type ThreadCleanupIntent, type ThreadOrigin,
@@ -294,6 +294,7 @@ export function closeThread(state: ThreadActionState, threadId: string, now: num
     throw new ThreadError('watch_open', 'Remove the watch before its thread closes');
   }
   thread.state = 'closed'; thread.closedAt = now;
+  delete thread.reopened;
   delete thread.review;
   discardThreadBatch(state, threadId);
   const inThread = (turnId: string) => Object.hasOwn(state.turns, turnId) && state.turns[turnId]!.threadId === threadId;
@@ -303,8 +304,9 @@ export function closeThread(state: ThreadActionState, threadId: string, now: num
   for (const turn of Object.values(state.turns)) {
     if (turn.threadId !== threadId || turn.conclusion) continue;
     const intent = facts.intent(turn.id);
-    if (intent?.conclusion) continue;
-    if (intent && facts.submitted(turn.id)) { waitingTurnIds.push(turn.id); continue; }
+    // K4 can conclude an intent from a server event or its own timer before K8 syncs the Turn; its session still
+    // belongs to this close.
+    if (intent && (intent.conclusion || facts.submitted(turn.id))) { waitingTurnIds.push(turn.id); continue; }
     const d = turn.delegationId ? state.delegations[turn.delegationId] : undefined;
     if (d && !d.verdict) {
       if (!d.cancel && cancellable(d.status) && d.chainTurnIds.at(-1) === turn.id) deliver = arbitrateCancel(state, facts, d, now, publish) || deliver;
@@ -329,7 +331,8 @@ export function closeThread(state: ThreadActionState, threadId: string, now: num
   }
   // ADR-057 D7: the session moves to a durable cleanup intent (session unpin + git worktree cleanup), so a closed thread
   // holds none. If a Turn is still running, the intent waits for it to conclude; otherwise it is ready now.
-  const cleanupId = hash(['thread-cleanup', threadId, now]);
+  // The K8 sequence keeps a close, a reopen and a close at the same time apart.
+  const cleanupId = hash(['thread-cleanup', threadId, now, ++state.sequence]);
   const session = thread.session ? { ...thread.session } : undefined;
   delete thread.session;
   const cleanups = state.threadCleanups ??= {};
@@ -374,7 +377,7 @@ export function settleThreadCleanups(
  */
 export function recordThreadSession(state: Pick<ThreadsState, 'threads' | 'threadCleanups'>, turn: Pick<Turn, 'id' | 'threadId'>,
   session: ThreadSession): void {
-  const cleanup = Object.values(state.threadCleanups ?? {}).find(row => row.status === 'waiting_turn' && row.waitingTurnIds.includes(turn.id));
+  const cleanup = closeWaitingOn(state, turn.id);
   if (cleanup) { cleanup.session = session; return; }
   const thread = turn.threadId === undefined ? undefined : state.threads[turn.threadId];
   if (thread?.state === 'open') thread.session = session;
