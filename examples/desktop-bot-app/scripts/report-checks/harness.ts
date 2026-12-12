@@ -665,8 +665,11 @@ export function discoveryChecks(
     const before = edited === undefined ? undefined : earlier.get(edited.key);
     const newReports = turn.reports.filter(report => !earlier.has(report.key)).length;
     const idFree = !REPORT_ID_IN_PROMPT.test(scenario.turns[index]![locale]) && !REPORT_ID_IN_PROMPT.test(turn.prompt);
-    const kept = new Set(before?.blocks.map(({ blockId }) => blockId) ?? []);
-    const added = edited?.blocks.filter(({ blockId }) => !kept.has(blockId)) ?? [];
+    const original = new Set(before?.blocks.map(({ blockId }) => blockId) ?? []);
+    const retained = before?.blocks.every(block => edited?.blocks.some(current =>
+      current.blockId === block.blockId && current.kind === block.kind && (block.status !== 'ready' || current.status === 'ready'),
+    )) === true;
+    const added = edited?.blocks.filter(({ blockId }) => !original.has(blockId)) ?? [];
     const ready = added.filter(({ status }) => status === 'ready').length;
     const addedReady = ready > 0 && ready === added.length;
     bindingAdded.push({ turn: turn.turn, pass: addedReady, added: added.map(({ blockId }) => blockId), ready });
@@ -685,7 +688,7 @@ export function discoveryChecks(
       return call.tool === PATCH_REPORT_TOOL && call.outcome === 'ok' && reportId(call) === edited.key
         && result?.id === edited.key && result.rev === edited.rev;
     });
-    const inPlace = turn.conclusion === 'replied' && turn.observationComplete && patched && addedReady
+    const inPlace = turn.conclusion === 'replied' && turn.observationComplete && patched && retained && addedReady
       && turn.counts.composeReport.calls === 0 && newReports === 0 && before !== undefined && edited.rev > before.rev;
     idFreeDiscovery.push({
       turn: turn.turn, inPlace, pass: inPlace && idFree && found,

@@ -58,6 +58,19 @@ describe('S3 dashboard follow-ups', () => {
     expect(check(first, turn(2, [{ ...list, value: { reports: [{ id: 'r2' }] } }, patch]))).toMatchObject({ inPlace: true, pass: false });
   });
 
+  it('rejects an extension that drops or replaces an original block even when its new block is ready', () => {
+    const second = turn(2, [list, patch]);
+    const report = second.reports[0]!;
+    const [summary, price] = report.blocks;
+    for (const blocks of [[price!], [{ ...summary!, kind: 'PriceChart' }, price!], [{ ...summary!, status: 'failed' }, price!]]) {
+      const edited = { ...second, reports: [{ ...report, blocks, blockCount: blocks.length }] };
+      for (const fresh of [false, true]) {
+        const checks = discoveryChecks(scenario, 'en', [first, edited], fresh);
+        expect(checks.idFreeDiscovery[0]).toMatchObject({ inPlace: false, pass: false });
+      }
+    }
+  });
+
   it('keeps resumed edits out of the fresh discovery denominator and checks the actual prompt', () => {
     const run = (freshSession: boolean, second: RunRecord['turns'][number]): RunRecord => ({
       format: 'byok-report-check/v1', dataset: FIXTURE_DATASET, engine: { id: 'pi' }, labels: {},

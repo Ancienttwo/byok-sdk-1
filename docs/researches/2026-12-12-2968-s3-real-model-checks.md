@@ -188,6 +188,6 @@ The [S3 decision](https://github.com/aimpact-inc/byok-sdk/issues/2968#issuecomme
 | ac4e0b349 | Codex | 0/2 | 2/2 |
 | ac4e0b349 | Pi | 2/2 | 2/2 |
 
-Both measures require a completed reply, a complete observation, a successful patch on the original report at the resulting higher revision, no composition or new report, and new bindings that are all ready. A missing follow-up counts as a failure. Fresh discovery also requires an ID-free prompt and a successful listing containing the target before the first read or patch naming it. The three direct edits from session memory count only as edits. The original discovery verdicts are unchanged across all 36 records.
+Both measures require a completed reply, a complete observation, a successful patch on the original report at the resulting higher revision, no composition or new report, and new bindings that are all ready. The original block IDs and kinds must remain, and each original ready block must still be ready. A missing follow-up counts as a failure. Fresh discovery also requires an ID-free prompt and a successful listing containing the target before the first read or patch naming it. The three direct edits from session memory count only as edits. The original discovery verdicts are unchanged across all 36 records.
 
 These are historical results. The conditional check after #3144 and the model comparisons for #3147 and #3148 still require new runs on the corresponding builds.
