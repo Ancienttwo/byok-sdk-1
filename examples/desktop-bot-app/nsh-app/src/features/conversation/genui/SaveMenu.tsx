@@ -1,4 +1,4 @@
-import { signal } from "nsh";
+import { cleanup, effect, signal, untracked, type ViewRef } from "nsh";
 import type { DriveSaveTarget } from "../../../../../src/bridge/domains/drive.ts";
 import { CLI_CONNECTOR_SAVE_PENDING, type CliConnectorId } from "../../../../../src/bridge/domains/cli-connectors.ts";
 import type { ReportSurfaceRead } from "../../../../../src/host/genui/wire.ts";
@@ -14,12 +14,13 @@ import {
   notionSavedFor,
   onedriveConnected,
   onedriveSavedFor,
+  prepareCliRetry,
   saveToCliConnector,
   saveToDrive,
   saveToNotion,
   saveToOneDrive,
 } from "../../../store.ts";
-import { Button, DropdownMenu, DropdownMenuItem, Icon } from "../../../ui/index.ts";
+import { Button, Checkbox, Dialog, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DropdownMenu, DropdownMenuItem, Icon } from "../../../ui/index.ts";
 import { ConnectorMark } from "../../settings/ConnectorMark.tsx";
 
 export type SaveService = "google_drive" | "onedrive" | "notion" | CliConnectorId;
@@ -39,8 +40,51 @@ interface SaveEntry {
   readonly connected: () => boolean;
   /** The copy at this rev or newer, with where it opens; null when there is none yet or it is older. */
   readonly current: () => { url: string | null } | null;
-  readonly pending?: () => boolean;
+  readonly pending?: () => CliConnectorId | undefined;
   readonly save: () => Promise<unknown>;
+}
+
+interface RetryRequest {
+  readonly id: CliConnectorId;
+  readonly botId: string;
+  readonly key: string;
+  readonly rev: number;
+  readonly confirmationId: string;
+}
+
+/** Mounted anew for each check, so the owner's acknowledgement cannot carry over to another attempt. */
+function RetryDialog(props: { testID: string; service: CliConnectorId; onKeep: () => void; onRetry: () => void }) {
+  const checked = signal(false);
+  let keepButton: ViewRef | undefined;
+  const service = () => t(`connectors.${props.service}Title`);
+  return (
+    <Dialog
+      testID={props.testID}
+      role="alertdialog"
+      open
+      onOpenChange={(open) => { if (!open) props.onKeep(); }}
+      initialFocusRef={() => keepButton}
+    >
+      <DialogHeader>
+        <DialogTitle>{t("save.check", { service: service() })}</DialogTitle>
+        <DialogDescription>{t("save.retryRisk", { service: service() })}</DialogDescription>
+      </DialogHeader>
+      <Checkbox
+        testID={`${props.testID}-absent`}
+        label={t("save.checkedAbsent")}
+        checked={checked()}
+        onChange={(value) => checked.set(value)}
+      />
+      <DialogFooter>
+        <Button testID={`${props.testID}-keep`} variant="outline" ref={(node) => { keepButton = node; }} onPress={props.onKeep}>
+          {t("save.keepPending")}
+        </Button>
+        <Button testID={`${props.testID}-confirm`} disabled={!checked()} onPress={() => { if (checked()) props.onRetry(); }}>
+          {t("save.retryOnce")}
+        </Button>
+      </DialogFooter>
+    </Dialog>
+  );
 }
 
 /**
@@ -60,19 +104,30 @@ export function SaveMenu(props: {
   onFailed: (failure: { service: SaveService; reason: string } | null) => void;
 }) {
   const saving = signal(false);
+  const retry = signal<RetryRequest | null>(null);
+  let mounted = true;
+  cleanup(() => { mounted = false; });
   const rev = () => props.read.rev;
   const kind = () => props.target().kind;
   const atRev = (copy: { rev: number; url: string | null } | undefined) => (copy !== undefined && copy.rev >= rev() ? { url: copy.url } : null);
   const report = () => ({ botId: props.botId, key: props.itemKey });
   const cliCopies = { feishu: cliSaved("feishu", report), dingtalk: cliSaved("dingtalk", report) };
+  const pending = (id: CliConnectorId) => {
+    const error = cliCopies[id].error();
+    return error instanceof Error && error.message === CLI_CONNECTOR_SAVE_PENDING;
+  };
+  const stillPending = (request: RetryRequest) =>
+    mounted && props.tab === "report" && props.botId === request.botId && props.itemKey === request.key &&
+    rev() === request.rev && cliConnectorConnected(request.id) && pending(request.id);
+  effect(() => {
+    const request = retry();
+    if (request && !stillPending(request)) untracked(() => retry.set(null));
+  });
   const cli = (id: CliConnectorId): SaveEntry => ({
     service: id,
     connected: () => cliConnectorConnected(id),
     current: () => cliCopies[id].error() === undefined ? atRev(cliCopies[id]() ?? undefined) : null,
-    pending: () => {
-      const error = cliCopies[id].error();
-      return error instanceof Error && error.message === CLI_CONNECTOR_SAVE_PENDING;
-    },
+    pending: () => pending(id) ? id : undefined,
     save: () => saveToCliConnector(id, props.botId, props.itemKey, rev(), reportMarkdown({ spec: props.read.spec })),
   });
   const entries = (): readonly SaveEntry[] => [
@@ -102,22 +157,39 @@ export function SaveMenu(props: {
       : []),
   ];
   const shown = () => entries().filter((entry) => entry.connected());
-  const press = async (entry: SaveEntry) => {
-    if (entry.pending?.()) {
-      props.onFailed({ service: entry.service, reason: CLI_CONNECTOR_SAVE_PENDING });
-      return;
-    }
-    const copy = entry.current();
-    if (copy?.url) return void openExternalUrlOnDomains(copy.url, COPY_DOMAINS[entry.service]);
+  const run = async (service: SaveService, operation: () => Promise<unknown>) => {
+    if (saving()) return;
     saving.set(true);
     props.onFailed(null);
     try {
-      await entry.save();
+      await operation();
     } catch (error) {
-      props.onFailed({ service: entry.service, reason: error instanceof Error ? error.message : String(error) });
+      if (mounted) props.onFailed({ service, reason: error instanceof Error ? error.message : String(error) });
     } finally {
       saving.set(false);
     }
+  };
+  const press = (entry: SaveEntry) => {
+    if (saving() || retry()) return;
+    const id = entry.pending?.();
+    if (id) {
+      const target = { id, ...report(), rev: rev() };
+      return run(id, async () => {
+        const confirmationId = await prepareCliRetry(id, target.botId, target.key, target.rev);
+        const request = { ...target, confirmationId };
+        if (confirmationId && stillPending(request)) retry.set(request);
+      });
+    }
+    const copy = entry.current();
+    if (copy?.url) return void openExternalUrlOnDomains(copy.url, COPY_DOMAINS[entry.service]);
+    return run(entry.service, entry.save);
+  };
+  const confirm = () => {
+    const request = retry();
+    retry.set(null);
+    if (!request || !stillPending(request)) return;
+    const { id, botId, key, rev, confirmationId } = request;
+    void run(id, () => saveToCliConnector(id, botId, key, rev, reportMarkdown({ spec: props.read.spec }), confirmationId));
   };
   return (
     <If when={shown().length > 0}>
@@ -145,6 +217,16 @@ export function SaveMenu(props: {
           )}
         </Each>
       </DropdownMenu>
+      <If when={retry()}>
+        {(request) => (
+          <RetryDialog
+            testID={`${props.testID}-retry`}
+            service={request().id}
+            onKeep={() => retry.set(null)}
+            onRetry={confirm}
+          />
+        )}
+      </If>
     </If>
   );
 }

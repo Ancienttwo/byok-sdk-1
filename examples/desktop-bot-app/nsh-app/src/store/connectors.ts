@@ -363,12 +363,26 @@ export async function saveToNotion(botId: string, key: string): Promise<void> {
   remoteSavedReloadSignal.update((n) => n + 1);
 }
 
+/** Request a short-lived confirmation for the currently connected account. This never writes a copy. */
+export async function prepareCliRetry(id: CliConnectorId, botId: string, key: string, rev: number): Promise<string> {
+  try {
+    const { confirmationId } = await bridge.call(`${id}.prepareRetry`, { artifactId: `${botId}/${key}`, format: "markdown", rev });
+    return confirmationId;
+  } catch (error) {
+    remoteSavedReloadSignal.update((n) => n + 1);
+    throw error;
+  }
+}
+
 /** Saves a report to 飞书 or 钉钉 as a document from its Markdown (ADR-0077). */
 export async function saveToCliConnector(
-  id: CliConnectorId, botId: string, key: string, rev: number, document: { title: string; markdown: string },
+  id: CliConnectorId, botId: string, key: string, rev: number, document: { title: string; markdown: string }, confirmedAbsent?: string,
 ): Promise<void> {
   try {
-    await bridge.call(`${id}.save`, { artifactId: `${botId}/${key}`, format: "markdown", title: document.title, content: document.markdown, rev });
+    await bridge.call(`${id}.save`, {
+      artifactId: `${botId}/${key}`, format: "markdown", title: document.title, content: document.markdown, rev,
+      ...(confirmedAbsent === undefined ? {} : { confirmedAbsent }),
+    });
   } finally {
     // A failed first save can leave a pending copy. Refresh before offering another write.
     remoteSavedReloadSignal.update((n) => n + 1);

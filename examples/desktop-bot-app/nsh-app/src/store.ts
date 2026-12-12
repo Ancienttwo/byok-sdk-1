@@ -288,6 +288,7 @@ export {
   notionSaved,
   notionSavedFor,
   cliSaved,
+  prepareCliRetry,
   reloadWatchView,
   saveToCliConnector,
   saveToDrive,

@@ -21,7 +21,7 @@ interface Connected {
 }
 
 /** Copies the Host already holds when the report opens (for example saved by the Bot's switch), by service. */
-type Held = { notion?: boolean; feishu?: boolean; pending?: boolean; loseReceipt?: boolean };
+type Held = { notion?: boolean; feishu?: boolean; pending?: boolean; loseReceipt?: boolean; refuseCheck?: boolean };
 
 /** A started shell whose Host runs, with one report in the Bot's main thread and the given services connected. */
 function saveShell(calls: Call[], connected: Connected, held: Held) {
@@ -51,17 +51,22 @@ function saveShell(calls: Call[], connected: Connected, held: Held) {
         if (method === "feishu.view") return { state: connected.feishu ? "connected" : "none" };
         if (method === "dingtalk.view") return { state: connected.dingtalk ? "connected" : "none" };
         if (method === "notion.saved") return held.notion ? [notionPage] : [];
-        if (method === "feishu.saved" && held.pending) throw new Error(CLI_CONNECTOR_SAVE_PENDING);
+        if ((method === "feishu.saved" || method === "dingtalk.saved") && held.pending) throw new Error(CLI_CONNECTOR_SAVE_PENDING);
+        if (method === "feishu.prepareRetry" || method === "dingtalk.prepareRetry") {
+          if (held.refuseCheck) throw new Error(CLI_CONNECTOR_SAVE_PENDING);
+          return { confirmationId: "check-" + calls.filter((call) => call.method === method).length };
+        }
         if (method === "feishu.saved") return held.feishu ? feishuDoc : null;
         if (method === "notion.save") {
           held.notion = true;
           return notionPage;
         }
-        if (method === "feishu.save") {
+        if (method === "feishu.save" || method === "dingtalk.save") {
           if (held.loseReceipt) {
             held.pending = true;
             throw new Error(CLI_CONNECTOR_SAVE_PENDING);
           }
+          held.pending = false;
           held.feishu = true;
           return feishuDoc;
         }
@@ -112,6 +117,7 @@ describe("a report's 存到… menu (#3062)", () => {
     expect(save.method).toBe("feishu.save");
     expect(save.params).toMatchObject({ artifactId: `${BOT.id}/${READY.item.key}`, format: "markdown", title: "Harbourline results review" });
     expect(save.params.content.length).toBeGreaterThan(0);
+    expect(save.params.confirmedAbsent).toBe(undefined);
     await app.press("id:report-save");
     await app.waitFor("id:report-save-feishu-open");
   });
@@ -137,13 +143,57 @@ describe("a report's 存到… menu (#3062)", () => {
     expect(saves(calls)[0]!.params.target).toMatchObject({ kind: "report_table", key: READY.item.key, rev: READY.read!.rev });
   });
 
-  test("a pending Bot save is not offered for opening or writing again", async () => {
+  test("checking a pending Bot save defaults to keeping it paused and never writes on cancel", async () => {
     const calls: Call[] = [];
     const app = await openReport({ feishu: true }, calls, { pending: true });
     await app.press("id:report-save");
     await app.waitFor("id:report-save-feishu-pending");
     await app.press("id:report-save-feishu-pending");
+    await app.waitFor("id:report-save-retry");
+    expect(app.accessibility("id:report-save-retry")?.role).toBe("alertdialog");
+    expect(app.enabled("id:report-save-retry-confirm")).toBe(false);
+    expect(calls.filter((call) => call.method === "feishu.prepareRetry")).toEqual([
+      { method: "feishu.prepareRetry", params: { artifactId: `${BOT.id}/${READY.item.key}`, format: "markdown", rev: READY.read!.rev } },
+    ]);
+    await app.keyboard.press("enter");
+    await app.waitFor("id:report-save-retry", { state: "gone" });
+    expect(saves(calls)).toEqual([]);
+    await app.press("id:report-save");
+    await app.waitFor("id:report-save-feishu-pending");
+  });
+
+  test("a confirmed retry sends only the latest check once and reloads the saved copy", async () => {
+    const calls: Call[] = [];
+    const app = await openReport({ feishu: true }, calls, { pending: true });
+    await app.press("id:report-save");
+    await app.press("id:report-save-feishu-pending");
+    await app.press("id:report-save-retry-absent");
+    await app.press("id:report-save-retry-keep");
+    await app.waitFor("id:report-save-retry", { state: "gone" });
+    await app.press("id:report-save");
+    await app.press("id:report-save-feishu-pending");
+    await app.waitFor("id:report-save-retry");
+    expect(app.enabled("id:report-save-retry-confirm")).toBe(false);
+    expect(saves(calls)).toEqual([]);
+    await app.press("id:report-save-retry-absent");
+    await app.press("id:report-save-retry-confirm");
+    await app.waitFor("id:report-save-retry", { state: "gone" });
+    await app.press("id:report-save");
+    await app.waitFor("id:report-save-feishu-open");
+    expect(saves(calls)).toHaveLength(1);
+    expect(saves(calls)[0]).toMatchObject({
+      method: "feishu.save",
+      params: { artifactId: `${BOT.id}/${READY.item.key}`, format: "markdown", rev: READY.read!.rev, confirmedAbsent: "check-2" },
+    });
+  });
+
+  test("a refused check leaves saving paused without an actionable confirmation", async () => {
+    const calls: Call[] = [];
+    const app = await openReport({ dingtalk: true }, calls, { pending: true, refuseCheck: true });
+    await app.press("id:report-save");
+    await app.press("id:report-save-dingtalk-pending");
     await app.waitFor("id:report-save-error");
+    expect(app.shows("id:report-save-retry")).toBe(false);
     expect(saves(calls)).toEqual([]);
   });
 
@@ -157,6 +207,20 @@ describe("a report's 存到… menu (#3062)", () => {
     await app.press("id:report-save");
     await app.waitFor("id:report-save-feishu-pending");
     expect(saves(calls)).toHaveLength(1);
+  });
+
+  test("a lost retry receipt requires another account check without automatic replay", async () => {
+    const calls: Call[] = [];
+    const app = await openReport({ dingtalk: true }, calls, { pending: true, loseReceipt: true });
+    await app.press("id:report-save");
+    await app.press("id:report-save-dingtalk-pending");
+    await app.press("id:report-save-retry-absent");
+    await app.press("id:report-save-retry-confirm");
+    await app.waitFor("id:report-save-error");
+    await app.press("id:report-save");
+    await app.waitFor("id:report-save-dingtalk-pending");
+    expect(saves(calls)).toHaveLength(1);
+    expect(saves(calls)[0]).toMatchObject({ method: "dingtalk.save", params: { confirmedAbsent: "check-1" } });
   });
 
   test("no button while no service is connected", async () => {
