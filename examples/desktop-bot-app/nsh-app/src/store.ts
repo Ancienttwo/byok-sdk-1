@@ -167,6 +167,7 @@ export {
   openNewThread,
   renameThread,
   reopenThread,
+  reviewThread,
   retryReportBlock,
   selectedCancellable,
   sendMessage,
