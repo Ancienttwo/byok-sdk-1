@@ -40,6 +40,8 @@ import { createReportAutoSave, type ReportAutoSave } from './connectors/auto-sav
 import type { Outlook } from './microsoft/outlook.ts';
 import { createNotionDomain } from './notion/domain.ts';
 import { NotionService } from './notion/service.ts';
+import { createWechatDomain } from './wechat/domain.ts';
+import { WechatService } from './wechat/service.ts';
 import type { OutlookToolsetHandlers } from './outlook/service.ts';
 import { createWatchDomain } from './watch/domain.ts';
 import type { WatchService } from './watch/service.ts';
@@ -143,6 +145,7 @@ export interface HostContext {
   readonly onedrive?: OneDriveArtifacts;
   readonly outlook?: Outlook;
   readonly notion: NotionService;
+  readonly wechat: WechatService;
   readonly autoSave?: ReportAutoSave;
   /** The k8 domain binds each task's Bot and Turn, the activity domain the tasks' pending approvals. */
   readonly tasks: TaskLinks;
@@ -189,8 +192,9 @@ async function closeAll(domains: readonly { close?(): Promise<void> }[]): Promis
 type OAuthConnectors = Pick<HostContext, 'google' | 'drive' | 'microsoft' | 'onedrive' | 'outlook'>;
 
 export async function composeDomains(
-  host: Omit<HostContext, 'profiles' | 'tasks' | 'providers' | 'store' | 'cliConnectors' | 'notion' | 'autoSave' | 'permissionsController' | 'standingRules' | keyof OAuthConnectors>,
+  host: Omit<HostContext, 'profiles' | 'tasks' | 'providers' | 'store' | 'cliConnectors' | 'notion' | 'wechat' | 'autoSave' | 'permissionsController' | 'standingRules' | keyof OAuthConnectors>,
   notionOptions: Omit<ConstructorParameters<typeof NotionService>[0], 'store' | 'changed' | 'shutdownSignal' | 'onConnected'>,
+  wechatOptions: Omit<ConstructorParameters<typeof WechatService>[0], 'store' | 'changed' | 'shutdownSignal'>,
   createConnectors: (store: HostStore) => OAuthConnectors,
 ): Promise<ComposedDomains> {
   const storeFile = path.join(host.hostStorageRoot, 'host', 'store.sqlite');
@@ -214,6 +218,11 @@ export async function composeDomains(
       ...(host.shutdownSignal === undefined ? {} : { shutdownSignal: host.shutdownSignal }),
       onConnected: () => autoSave?.trigger('notion'),
     });
+    const wechat = new WechatService({
+      ...wechatOptions, store, changed: host.changed,
+      ...(host.shutdownSignal === undefined ? {} : { shutdownSignal: host.shutdownSignal }),
+    });
+    opened.push({ close: () => wechat.close() });
     autoSave = createReportAutoSave({
       store, notion, cliConnectors, changed: host.changed,
       ...(host.shutdownSignal === undefined ? {} : { shutdownSignal: host.shutdownSignal }),
@@ -226,6 +235,7 @@ export async function composeDomains(
       store,
       cliConnectors,
       notion,
+      wechat,
       autoSave,
       profiles: new ProviderProfiles(keysDbPath(host.hostStorageRoot)),
       tasks: new TaskLinks(),
@@ -264,6 +274,7 @@ export async function composeDomains(
       await open(createToolsDomain),
       await open(createBrowserDomain),
       await open(async ({ notion }) => createNotionDomain(notion)),
+      await open(async ({ wechat }) => createWechatDomain(wechat)),
     );
     const misplaced = MAIN_METHODS.find(name => Object.hasOwn(handlers, name));
     if (misplaced) throw new Error(`Bridge method ${misplaced} is answered by main, not the Host`);
