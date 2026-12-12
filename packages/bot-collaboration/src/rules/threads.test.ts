@@ -221,7 +221,7 @@ it('D7 / #3144: a resolve_thread item from a model Turn is refused, and a reopen
 it('D7 / #3144: a close waits on a Turn whose intent concluded before K8 synced it, so its session goes to the cleanup', () => {
   const { state } = setup();
   const tA = openOwnerThread(state, 'main', { requestId: 'a', title: 'A' }, 1);
-  const turn = addTurn(state, { id: 'ta', root: 'ta', source: 'user', request: 'Do A', botId: 'main', threadId: tA, hop: 0, authority: 'owner' });
+  const turn = addTurn(state, { id: 'ta', root: 'ta', source: 'user', request: 'Do A', botId: 'main', threadId: tA, authority: 'owner' });
   // K4 concluded the intent (from a server event or its own timer) and K8 has not synced the Turn.
   closeThread(state, tA, 10, { intent: id => id === turn.id ? { taskId: 'task-a', conclusion: 'succeeded' } : undefined, submitted: () => true }, () => {}, false);
   const session = { provider: 'fast', runtimeId: 'claude', profileRevision: '1', sessionRef: 's-late' };
@@ -235,7 +235,7 @@ it('D7 / #3144: a close waits on a Turn whose intent concluded before K8 synced 
 it('D7 / #3144: a declined resume that a close waits on does not retry after a reopen', () => {
   const { state } = setup();
   const tA = openOwnerThread(state, 'main', { requestId: 'a', title: 'A' }, 1);
-  const turn = addTurn(state, { id: 'ta', root: 'ta', source: 'user', request: 'Do A', botId: 'main', threadId: tA, hop: 0, authority: 'owner' });
+  const turn = addTurn(state, { id: 'ta', root: 'ta', source: 'user', request: 'Do A', botId: 'main', threadId: tA, authority: 'owner' });
   closeThread(state, tA, 10, { intent: () => ({ taskId: 'task-a' }), submitted: () => true }, () => {}, false);
   reopenThread(state, tA, 20);
   const decline = { type: 'task.decline', task_id: 'task-a', payload: { code: 'reader_session_unavailable', retryable: false } } as const;
