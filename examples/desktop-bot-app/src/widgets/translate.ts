@@ -108,7 +108,7 @@ function drawBlock(tree: Tree, block: Block, at: string, id?: string): string {
         component: 'Table',
         columns: columns.map(column => ({ label: column.label, align: column.type === 'number' || column.type === 'percent' ? 'end' : 'start' })),
         rows: rows.map(row => columns.map(column => {
-          const value = cellText(row[column.key] ?? null, column.type);
+          const value = cellText(Object.hasOwn(row, column.key) ? row[column.key] ?? null : null, column.type);
           return value === undefined ? {} : { valueText: value };
         })),
       });

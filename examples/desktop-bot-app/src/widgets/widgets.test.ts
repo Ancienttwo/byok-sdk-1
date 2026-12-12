@@ -354,6 +354,14 @@ describe('snapshots', () => {
     expect(snapshotIssues('change_list', { asOf, items })).toEqual(['WIDGET_TOO_LARGE', ' over-cap']);
   });
 
+  it('keeps missing cells empty in a sparse table with keys shared by Object.prototype', () => {
+    const columns = ['constructor', 'toString', '__proto__'].map(key => ({ key, label: key, type: 'text' as const }));
+    const rows = [{}, JSON.parse('{"constructor":"a","toString":"b","__proto__":"c"}')];
+    const record = recordOf(admit({ component: 'table', props: { columns, rows } }, undefined));
+    const table = record.components.find(({ component }) => component === 'Table');
+    expect(table?.rows).toEqual([[{}, {}, {}], [{ valueText: 'a' }, { valueText: 'b' }, { valueText: 'c' }]]);
+  });
+
   it('copies the tool result and the props into the record', () => {
     const payload = structuredClone(peers);
     const args: FinanceModelArgs = { component: 'peer_comparison', props: { title: 'Peers' }, snapshotRef: ref };

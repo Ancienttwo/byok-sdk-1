@@ -372,22 +372,22 @@ const REFS = {
   b_statement: "b_statement@fnv1a64:c3beb3f6cced204d",
 } as const;
 
-const report = (key: `r${number}`, statement: BlockStatus): ReportFixture => {
+const report = (key: `r${number}`, statement: BlockStatus, rev = 1): ReportFixture => {
   const ready = statement === "ready";
   const summary = { blockCount: 3, readyBlockCount: ready ? 3 : 2, degradedBlockCount: ready ? 0 : 1, asOf: "2026-03-27" };
   return {
     item: {
       kind: "report",
       key,
-      rev: 1,
+      rev,
       title: TEXT.title,
       layout: "report",
       subjects: ["HBLH"],
-      envelope: { itemId: key, presentation: "report", rev: 1, digest: "d".repeat(64), ...summary },
+      envelope: { itemId: key, presentation: "report", rev, digest: "d".repeat(64), ...summary },
     },
     read: {
-      rev: 1,
-      surface: reportSurface(key, 1, statement),
+      rev,
+      surface: reportSurface(key, rev, statement),
       spec: REPORT_SPEC,
       summary,
       items: (ready ? [REFS.b_compare, REFS.b_notes, REFS.b_statement] : [REFS.b_compare, REFS.b_notes]).map((ref) => ({ ref })),
@@ -396,6 +396,7 @@ const report = (key: `r${number}`, statement: BlockStatus): ReportFixture => {
 };
 
 export const READY = report("r1", "ready");
+export const REVISED = report("r1", "ready", 2);
 /** r2: the statement block failed, so it offers Retry. */
 export const FAILED = report("r2", "failed");
 

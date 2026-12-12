@@ -2,17 +2,17 @@ import { describe, expect, open, test, type App } from "nsh/test";
 import type { FinanceItem } from "fin-ui";
 import { escapeHtml, markdownHtml, PRINT_SCRIPT, PRINT_SCRIPT_HASH, reportCsv, reportHeader, reportPrintHtml } from "./export.ts";
 import { dataBlocks } from "./data.ts";
-import { READY, TEXT, readOf } from "./fixtures.ts";
+import { READY, REVISED, TEXT, readOf } from "./fixtures.ts";
 import { contentOf } from "./surface.ts";
 
 type Call = { readonly method: string; readonly params: Readonly<Record<string, unknown>> };
 
-function shell(calls: Call[]) {
+function shell(calls: Call[], report = readOf) {
   return {
     "byok-nsh-adapter": {
       "ByokShell.call": (method: string, params: Readonly<Record<string, unknown>>) => {
         calls.push({ method, params });
-        if (method === "thread.report") return readOf(String(params.itemKey));
+        if (method === "thread.report") return report(String(params.itemKey));
         if (method === "thread.retryReportBlock") return { rev: 2 };
         if (method === "shell.saveFile") return { path: `/Users/reader/Downloads/${String(params.name)}` };
         if (method === "shell.print") return { path: `/Users/reader/print/${String(params.name)}` };
@@ -23,13 +23,13 @@ function shell(calls: Call[]) {
   };
 }
 
-async function launch(options: { width?: number; calls?: Call[]; locale?: string; clock?: {} } = {}): Promise<App> {
+async function launch(options: { width?: number; calls?: Call[]; report?: typeof readOf; locale?: string; clock?: {} } = {}): Promise<App> {
   return open("./genui.fixture.tsx", {
     platform: "macos",
     width: options.width ?? 1200,
     height: 900,
     locale: options.locale ?? "en-US",
-    modules: shell(options.calls ?? []),
+    modules: shell(options.calls ?? [], options.report),
     ...(options.clock === undefined ? {} : { clock: options.clock }),
   });
 }
@@ -103,6 +103,26 @@ describe("Print (ADR-056 D18)", () => {
     expect(page.match(/<script>/g)!.length).toBe(1);
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(PRINT_SCRIPT));
     expect(PRINT_SCRIPT_HASH).toBe(`sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}`);
+  });
+
+  test("a failed refresh hides the previous report data and export until retry succeeds", async () => {
+    let reads = 0;
+    const app = await launch({ report: () => {
+      reads += 1;
+      if (reads === 2) throw new Error("refresh failed");
+      return reads === 1 ? READY.read : REVISED.read;
+    } });
+    await app.press("id:show-report-rev");
+    await app.waitFor("id:report-export-csv");
+    expect(app.count("id:data-block-compare")).toBe(1);
+    await app.press("id:report-next-rev");
+    await app.waitFor("id:report-reload");
+    expect(app.count("id:data-block-compare")).toBe(0);
+    expect(app.count("id:report-export-csv")).toBe(0);
+    await app.press("id:report-reload");
+    await app.waitFor("id:report-export-csv");
+    expect(app.count("id:data-block-compare")).toBe(1);
+    expect(reads).toBe(3);
   });
 
   test("Print in the panel prints at the filter the reader chose", async () => {

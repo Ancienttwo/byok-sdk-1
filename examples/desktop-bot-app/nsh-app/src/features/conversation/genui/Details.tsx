@@ -197,16 +197,22 @@ function ReportActions(props: { botId: string; itemKey: string; read: ReportSurf
  * run that block again (`thread.retryReportBlock`); its refusal stays a renderer diagnostic.
  */
 export function ReportDetails(props: { testID: string; botId: string; item: ReportShape; tab: PanelTab; onTabChange: (tab: PanelTab) => void; trailing?: JSX.Element }) {
-  const read = resource(
-    () => JSON.stringify([props.botId, props.item.key, props.item.rev]),
-    () => readReport(props.botId, props.item.key, props.item.rev),
-  );
+  const requestKey = () => JSON.stringify([props.botId, props.item.key, props.item.rev]);
+  const read = resource(requestKey, async (key) => ({
+    key,
+    report: await readReport(props.botId, props.item.key, props.item.rev),
+  }));
+  // A resource keeps its last success during a refresh and after a failure. Only expose this request's data.
+  const currentRead = () => {
+    const value = read();
+    return value?.key === requestKey() ? value.report : undefined;
+  };
   const content = () => {
-    const current = read();
+    const current = currentRead();
     return current === undefined ? null : contentOf(current.surface);
   };
   const loaded = () => {
-    const current = read();
+    const current = currentRead();
     const drawn = content();
     return current === undefined || drawn === null ? null : { read: current, content: drawn };
   };
@@ -239,7 +245,7 @@ export function ReportDetails(props: { testID: string; botId: string; item: Repo
       <PanelTabs tabs={REPORT_TABS} tab={tab()} label={t("report.panel")} onTabChange={props.onTabChange} />
       <Scroll class="flex-1" contentClass="gap-4">
         <If when={tab() === "report"} else={
-          <If when={read() !== undefined} else={<Loading read={read} />}>
+          <If when={currentRead() !== undefined} else={<Loading read={read} />}>
             <If when={content()} else={<Text testID="report-upgrade" class="text-sm text-foreground">{t("report.upgrade.body", { app: brand.productName })}</Text>}>
               {(current) => <DataTab blocks={() => dataBlocks(current(), appLocale())} />}
             </If>

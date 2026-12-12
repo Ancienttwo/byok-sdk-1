@@ -2,9 +2,9 @@ import { cleanup, effect, List, mount, signal, Text, untracked, View, windowSize
 import { dropWidgetDetail, noteWindowWidth, openWidgetDetail, submitAction, widgetDetailInInspector, type DetailItem } from "../../../store.ts";
 import { Button } from "../../../ui/index.ts";
 import { GenUiItem } from "gen-ui";
-import { WidgetDetailPane, WidgetDetailSheet } from "./Details.tsx";
+import { ReportDetails, WidgetDetailPane, WidgetDetailSheet } from "./Details.tsx";
 import { itemAppearance, itemRenderer, registryOf } from "./renderer.tsx";
-import { CHOICE, CONNECTION, FAILED, READY, STATEMENT, progress, surfaceOf, tabbed, type WidgetFixture } from "./fixtures.ts";
+import { CHOICE, CONNECTION, FAILED, READY, REVISED, STATEMENT, progress, surfaceOf, tabbed, type WidgetFixture } from "./fixtures.ts";
 import { ReportCard } from "./ReportCard.tsx";
 import { WidgetCard, widgetProjection, widgetSource } from "./WidgetCard.tsx";
 
@@ -12,7 +12,7 @@ import { WidgetCard, widgetProjection, widgetSource } from "./WidgetCard.tsx";
 const BOT = "fixture";
 
 const selected = signal("");
-/** The rev the `list` case shows. */
+/** The rev the list and report revision cases show. */
 const rev = signal<1 | 2 | 3>(1);
 
 function show(name: string): void {
@@ -182,6 +182,12 @@ function ReportStage(props: { item: typeof READY.item }) {
 
 const CASES: Readonly<Record<string, () => JSX.Element>> = {
   report: () => <ReportStage item={READY.item} />,
+  "report-rev": () => (
+    <View class="gap-2">
+      <Button testID="report-next-rev" onPress={() => rev.set(2)}>rev 2</Button>
+      <ReportDetails testID="revision-details" botId={BOT} item={rev() === 1 ? READY.item : REVISED.item} tab="data" onTabChange={() => {}} />
+    </View>
+  ),
   failed: () => <ReportStage item={FAILED.item} />,
   connection: () => <WidgetStage item={CONNECTION} />,
   statement: () => <WidgetStage item={STATEMENT} />,
