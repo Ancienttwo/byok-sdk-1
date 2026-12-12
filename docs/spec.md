@@ -4257,10 +4257,13 @@ also use a vendor CLI internally for a connector operation such as
 [saving a report](adr/ADR-0077-desktop-feishu-dingtalk-cli-connectors.md).
 Feishu and DingTalk share a receipt across owner and authorized Bot saves
 of the same artifact and format in one account. A first create with an
-unknown result blocks further saves to that key across restarts. The Host
-reports pending confirmation without a success marker. See the
+unknown result blocks automatic and ordinary manual saves across restarts.
+The Host reports pending confirmation without a success marker. A proven
+failure to launch the only write process releases its reservation. Otherwise
+the local owner can check the connected account and explicitly authorize
+one retry of the displayed report revision if the copy is absent. See the
 [recovery rules](adr/ADR-0087-connector-switches-act-by-themselves.md#recovery-check-for-downstream-extensions).
-That operation needs no new wire field or general shell tool. The existing
+The local confirmation stays off the remote bridge and task tools. The existing
 [Cloudflare CLI integration](adr/ADR-0058-external-effect-tools.md) has its
 own provisioning and Skill contract. The daemon
 appends a context path as the last argument only for host toolset servers
