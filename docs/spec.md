@@ -4258,8 +4258,12 @@ also use a vendor CLI internally for a connector operation such as
 Feishu and DingTalk share a receipt across owner and authorized Bot saves
 of the same artifact and format in one account. A first create with an
 unknown result blocks automatic and ordinary manual saves across restarts.
-The Host reports pending confirmation without a success marker. A proven
-failure to launch the only write process releases its reservation. Otherwise
+The Host durably records each attempt before dispatch. An interrupted initial
+preparation is safe to repeat. A reviewed retry remains paused after a stop.
+A vendor with exact read-back may reconcile a missing receipt on lookup.
+Both bundled CLIs require confirmation when the outcome is unknown.
+A proven failure to launch the only write process releases an ordinary
+first reservation. Otherwise
 the local owner can check the connected account and explicitly authorize
 one retry of the displayed report revision if the copy is absent. See the
 [recovery rules](adr/ADR-0087-connector-switches-act-by-themselves.md#recovery-check-for-downstream-extensions).
@@ -6762,28 +6766,33 @@ renderer draws the A2UI surfaces gen-ui projects for its catalogs.
   The desktop tool description steers titles away from unsupported period counts
   ([#3148](https://github.com/aimpact-inc/byok-sdk/issues/3148)). The gen-ui number
   check applies unchanged.
-- **Store.** `store.sqlite` is schema 18: each `widgets` and `reports` row
+- **Store.** `store.sqlite` uses schema 19. In this schema, each `widgets` and `reports` row
   holds a gen-ui item record (`HostItemRecord`), and a report row also holds
-  its spec. A schema-17 store migrates once at open; every earlier schema is
+  its spec. Schema 17 and 18 migrate directly on open. Every earlier schema is
   refused unchanged. For the 0.52.0 desktop store (schema 15), back up
   with the old app first. Explicit **Start fresh** moves the old state
-  aside, including saved permissions, and starts directly on schema 18.
+  aside, including saved permissions, and starts directly on schema 19.
   Reconnect the account and review permissions again. This path does not
   import conversations or require an intermediate schema-17 install.
   A schema-17 Notion or CLI receipt table with rows but no saved revision
   causes precheck and open to refuse the upgrade. Losing a remote ID can
   turn the next update into a second create. Keep the previous installation
   and reconcile its receipts first.
-  The migration reads the schema-17 file through a snapshot
-  copy, writes schema 18 to a temp file and renames it atomically, keeping the
-  schema-17 file as `<store>.schema17`. For stores with topics, the first
+  Precheck builds a private target from a snapshot. Open performs the same
+  conversion and atomically renames the completed file, keeping the source as
+  `<store>.schema17` or `<store>.schema18`. CLI receipts become account-scoped
+  `connector_connections` and `connector_deliveries` rows. A confirmed ID retains
+  its URL and revision. An empty preview ID becomes uncertain and cannot be
+  replayed automatically. Schema 18 keeps its existing gen-ui records and
+  any outstanding topic import marker.
+  For schema 17 stores with topics, the first
   conversation open imports retained K8 answers, card decisions, answer
   roots and resolved tool approvals before recovery. This preserves existing
   decision IDs and leaves expired history absent. The import commits the
   rows and clears its pending marker in one transaction. A failed read
   leaves the import pending for the next open. Later reads use the stored
   decisions alone.
-  Each widget and report row is built under the live item
+  For schema 17 only, each widget and report row is built under the live item
   config, the one the Host admits and reads with (number check and `checkText`
   included), and read back with `restore()`; the stored rev is kept. Removed
   fields are dropped (a choice's `min` and `max`), a `toggle` field becomes a
@@ -6799,7 +6808,7 @@ renderer draws the A2UI surfaces gen-ui projects for its catalogs.
   narratives stop citing it. A subject is never filled from `code`. A report
   that gen-ui still does not admit once its blocks are placeholders (no ready
   block left, a narrative or callout number the live check refuses, a title
-  `checkText` refuses) is not written to schema 18, nor are its save receipts
+  `checkText` refuses) is omitted from schema 19 along with its save receipts
   (`artifact_saves`, `notion_saves` and `cli_artifact_saves` rows naming
   `r<id>`); the Host logs one line per such report with its id and the rule,
   and the precheck accepts the store. Every such row stays in
@@ -6817,8 +6826,8 @@ renderer draws the A2UI surfaces gen-ui projects for its catalogs.
   by column name; a table or a column with a default that joined schema 17
   after the store was written starts empty or at that default. A refusal
   before the checkpoint leaves
-  the schema-17 files byte-identical; after it, the store still holds the same
-  schema-17 data.
+  the source files byte-identical. After it, the store still holds the same
+  source data.
 - **Report authority.** A report's `spec` column is its one layout
   authority. Its record's components are the deterministic translation of
   that spec, with a migrated report's `UpgradeRequired` blocks put back after
@@ -6876,7 +6885,7 @@ stay on widgets and reports.
     bounding pre-update Host snapshots.
   - Page writes per Turn (`create_page` + `update_page`): at most **4**
     (`PAGE_TURN_LIMIT`).
-- **Storage and transcript projection.** `store.sqlite` (schema 18; see the
+- **Storage and transcript projection.** `store.sqlite` (schema 19, see the
   desktop generative UI section for the one-shot 17 to 18 migration) stores metadata only in
   `pages` and `page_versions`. Each version's static shell file is written once
   to `<hostStorageRoot>/host/pages/<botId>/<pageId>/v<N>.html` and never

@@ -1,0 +1,11 @@
+[
+  {
+    "id": "desktop-host-store-v19",
+    "impact": "breaking",
+    "summary": "Desktop schema 19 replaces CLI save mappings with account-scoped connection and delivery records. Stop other Hosts, back up the store, migrate eligible schema 17 or 18 stores and verify pending copies before resuming automatic saves.",
+    "migration": "docs/releases/next/3166.md#check-feishu-and-dingtalk-first-saves-before-switching-hosts",
+    "items": [
+      "behavior:desktop-host-store-v19"
+    ]
+  }
+]

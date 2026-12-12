@@ -94,6 +94,26 @@ This swaps out Market data in this build. The sample [starter](extensions/starte
 
 Omit `defaultSelected` for opt-in tools. The Host remembers selectable product IDs it has seen, so withdrawing the product removes active Bot selections once. A reinstalled tool needs a new selection. A tool that disappeared before this Host ever saw it cannot be distinguished from a missing user tool. Resolve that selection in the product. Restore your original export and rebuild to remove the demo. Use only a disposable store for a product swap.
 
+### Declare connector capabilities
+
+Use the desktop preview to describe the operations a product supplies. Keep accounts, commands and credentials out of declarations. For example, a device connector can save artifacts and a separate MCP toolset can read renewals.
+
+```ts
+import { declareTraits, inspectOperation, type HostEvidence } from './extensions/preview.ts';
+
+const exportDocs = declareTraits({ id: 'docs', auth: true, artifactSink: true });
+const renewals = declareTraits({ id: 'crm', mcpToolset: ['renewals_due'] });
+const notify = declareTraits({ id: 'inbox', notifier: true });
+
+export function previewSave(facts: HostEvidence) {
+  return inspectOperation(exportDocs.artifactSink, facts);
+}
+```
+
+Each selected trait describes a device operation. The CLI examples require a locally installed tool, and notifications target the signed-in owner. The MCP preview covers read-only tools. See [the CLI bindings](src/host/cli-connectors/traits.ts) and [the MCP starter](extensions/starter.ts). A declaration grants no permission and installs no executable. Bind trusted implementations at Host composition and check grants at dispatch. Do not expose the local confirmation methods to Bots or remote clients.
+
+A first create may pass its attempt ID to an adapter that supports exact read-back. Implement `reconcile` only when the provider can prove the original account and attempt. Return no receipt on ambiguity. Do not repeat a write during lookup. A matching title is insufficient. The bundled CLI adapters leave ambiguous outcomes to the local owner. See the [recovery tests](src/host/cli-connectors/recovery.test.ts).
+
 ## 3. Your SaaS as the roster and history authority
 
 K8 runs in `team: 'external'` mode with an external history. In this app, the authority for both is the local Host store (`src/host/store/store.ts`, SQLite under `<hostStorageRoot>/host/`). `src/host/k8/conversation.ts` is the only code that talks to both sides.

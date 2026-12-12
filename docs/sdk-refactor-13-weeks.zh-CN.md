@@ -115,7 +115,7 @@
 
 **先验证装配。** 用同一提交分别构建默认产品和无行情产品，比较启动命令、工具注册、设置页、任务输入、产物依赖和实际结果。无行情产品不应加载行情模块或响应其专用命令，工具面板不再判断行情专用 ID。分别使用空库和已在 `bots.toolsets` 中写入行情 ID 的库，验证普通任务及保存设置仍能完成。只有实际依赖行情的工作才提示缺失。恢复扩展后核对已关闭选项和旧成果。
 
-**再验证保存。** 保留 [HostStore](../examples/desktop-bot-app/src/host/store/store.ts) 中 Drive 与 OneDrive 的 `artifact_saves`、飞书与钉钉的 `cli_artifact_saves`、Notion 的 `notion_saves`。对照 [CLI 保存](../examples/desktop-bot-app/src/host/cli-connectors/service.ts)在远端返回后才写回执的顺序，按 [ADR-0087](adr/ADR-0087-connector-switches-act-by-themselves.md#recovery-check-for-downstream-extensions) 在模拟服务重放丢回执场景。只有现有结构无法表达经验证的业务要求时才评估存储变更。
+**再验证保存。** 0.53 冻结在 Bridge 31 和 schema 18。发版后的 [#3172](https://github.com/aimpact-inc/byok-sdk/pull/3172) 预览按 [ADR-0088 D7](adr/ADR-0088-sdk-capability-extensions.md#d7-桌面连接器按能力组合) 组合登录、作品保存、通知和只读工具。同一修订可以有多次尝试，旧回执无法区分是否已派发，也无法拒绝同版本过期确认。[两家 CLI 的恢复实验](researches/2026-12-13-3166-extension-preview.md) 因此验证 schema 19 的连接和投递表。用同一套用例核对派发前后中断、精确读回、人工确认和换账号。保留 Drive、OneDrive 和 Notion 原有回执。0.53 发布后再把预览的 Host 与 Rust 外壳一同升到 Bridge 32。
 
 **样本**　桌面行情工具默认选中但可关闭，AiphaBee 金融工具必选且特定读取允许，Excel 必选但读取仍询问。再覆盖空集合、重名、保留名冲突、16 个名额已满、用户覆盖、重启及取消。下游 `selectableIds` 与上游 `defaults` 的含义不同。
 

@@ -87,3 +87,9 @@ appliesTo:
 | 会产生什么效果，如何恢复 | 只读行情保留同任务证据。写入按账号和目标核对回执，结果未知时禁止盲目再写。仅能创建草稿的操作不能扩展为发送。 |
 
 产品可通过已有受信任的 Host 接口组合厂商适配器。给模型的工具沿用受控服务入口，任务只引用逻辑 ID。连接型用户工具仍按 [ADR-0081](ADR-0081-connected-user-toolsets.md) 使用任务级网关。开发者可以在另一种环境提供满足同一业务契约的实现，须独立验证其授权、取消和恢复。这里不固定字段名、位置枚举、新传输协议或插件加载器。
+
+## D7 桌面连接器按能力组合
+
+[#3166](https://github.com/aimpact-inc/byok-sdk/issues/3166) 在 [#3172](https://github.com/aimpact-inc/byok-sdk/pull/3172) 试用四种能力声明。产品可分别选择登录 `auth`、保存作品 `artifactSink`、通知 `notifier` 和工具集 `mcpToolset`。声明只描述可用动作和依赖。预览读工具不会赋予写入能力，声明登录也不会授予 Bot 自动保存权限。执行仍由 Host 选定的适配器负责。接口和示例位于[桌面模板](../../examples/desktop-bot-app/FORKING.md#declare-connector-capabilities)，本阶段不增加协调核心的导出。
+
+同一 Host 内，用户和获准的 Bot 共享同一份按连接、账号、作品和格式定位的投递记录。首次创建可能发生在远端回执丢失之前，故按 [ADR-0087](ADR-0087-connector-switches-act-by-themselves.md#recovery-check-for-downstream-extensions) 在派发前持久化尝试标识。厂商无法精确回读时，只允许本机用户核对后明确重试。未验证的 SaaS 跨租户共享、通用写工具和聊天消息重投不在本次范围内。
