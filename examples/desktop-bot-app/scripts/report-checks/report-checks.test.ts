@@ -6,6 +6,7 @@ import * as runtimeAdapters from '@byok-sdk/client/adapters';
 import { InMemoryDeviceCredentialBackend } from '@byok-sdk/client/testing';
 import type { RuntimeOperationStartInput } from '@byok-sdk/client';
 import { composeHost } from '../../src/host/compose.ts';
+import { Conversation } from '../../src/host/k8/conversation.ts';
 import { defaultReportExtensions } from '../../src/host/reports/defaults.ts';
 import type { HostStore } from '../../src/host/store/store.ts';
 import { connectTestMcp } from '../../src/test/mcp-gateway.test-support.ts';
@@ -292,6 +293,7 @@ const SCRIPTS: ((turn: ScriptedTurn) => Promise<string>)[] = [
 describe('the report checks on a real Host with a scripted engine', { timeout: 120_000 }, () => {
   it('runs a scenario as full Turns and records calls, refusals and reports', async () => {
     const adapter = new DesktopResultRuntime();
+    const openConversation = vi.spyOn(Conversation, 'open');
     vi.spyOn(runtimeAdapters, 'createRuntimeAdapters').mockReturnValue([adapter]);
     let reportStore: HostStore | undefined;
     const host = await composeHost({
@@ -307,9 +309,11 @@ describe('the report checks on a real Host with a scripted engine', { timeout: 1
     cleanups.push(() => host.close());
     await host.daemon.whenOpen({ signal: AbortSignal.timeout(5000) });
     const { handlers } = host.domains;
+    const conversation = await (openConversation.mock.results[0]!.value as Promise<Conversation>);
 
-    // The engine plays one script per Turn, in start order, and ends the Turn with its reply.
+    // Play one script per prompted Turn, in start order.
     const played = new Set<string>();
+    const prompted: RuntimeOperationStartInput[] = [];
     const failures: unknown[] = [];
     const engine = setInterval(() => {
       for (const start of adapter.starts) {
@@ -318,12 +322,19 @@ describe('the report checks on a real Host with a scripted engine', { timeout: 1
         // The daemon registers the task (and its observation index) only after it durably records the session
         // handoff, which on a loaded machine lands after start() resolves; a call before then finds no snapshot.
         if (played.has(taskId) || session === undefined || host.daemon.readTaskMcpObservations(taskId).status !== 'active') continue;
-        const script = SCRIPTS[played.size];
         played.add(taskId);
-        if (script === undefined) {
-          failures.push(new Error('More Turns than scripts'));
+        const source = conversation.widgetCaller(taskId, start.manifest.agentRef!).activeTurn()?.source;
+        // K8 may wake main with the executor's first report while the follow-up is still running.
+        if (source === 'thread_report') {
+          void session.finish({}, true, 'Noted.').catch(error => { failures.push(error); });
           continue;
         }
+        const script = SCRIPTS[prompted.length];
+        if (source !== 'user' || script === undefined) {
+          failures.push(new Error(`Unexpected Turn for script ${prompted.length + 1}: ${source}`));
+          continue;
+        }
+        prompted.push(start);
         void script(new ScriptedTurn(start, session)).then(reply => session.finish({}, true, reply), error => { failures.push(error); return session.finish({}, true, 'failed'); });
       }
     }, 25);
@@ -380,7 +391,8 @@ describe('the report checks on a real Host with a scripted engine', { timeout: 1
       ],
       reports: [{ key: 'r1', rev: 2, title: 'PRLR.FIX dashboard (fixture)', blockCount: 5, readyBlockCount: 5 }],
     });
-    expect(adapter.starts[1]?.manifest.sessionRef).toBe(adapter.sessions.get(first!.taskIds[0]!)!.sessionRef);
+    expect(prompted.map(start => start.manifest.taskId)).toEqual([first!.taskIds[0], second!.taskIds[0]]);
+    expect(prompted[1]?.manifest.sessionRef).toBe(adapter.sessions.get(first!.taskIds[0]!)!.sessionRef);
     expect(second!.widgets.map(({ component }) => component)).toEqual(['price_chart', 'shareholding', 'event_timeline']);
     expect(second!.readReportRawKeys).toEqual([]);
     expect(run.checks).toMatchObject({
