@@ -42,7 +42,7 @@
 
 [正式升级清单](releases/host-upgrade-0.53.0.md)对应从 0.52.0 升级的 26 项破坏性变更和 8 项新增。保留 [#3154](https://github.com/aimpact-inc/byok-sdk/pull/3154) 的线程续做、[#3156](https://github.com/aimpact-inc/byok-sdk/pull/3156) 的话题持久化、[#3124](https://github.com/aimpact-inc/byok-sdk/pull/3124) 的报告改动和 #3168 的桌面装配结果。继续回归建 Bot 确认、群组决策与提醒、用户 MCP、网页成果和按 Bot 授权的保存。微信推送仍标注试用。
 
-**0.54 预览单独验证。** 0.53 固定桌面 schema 18、Bridge 31。#3172 草稿用 schema 19，Bridge 仍写 31，渲染端方法从 184 个增至 186 个，新增 `feishu.prepareRetry` 和 `dingtalk.prepareRetry`。用仓库的 [Bridge 版本检查](../scripts/ci/check-bridge-version.mjs)复算，两个分支以 v0.52.0 为基线都能通过。以 0.53 的 Bridge 31 为基线检查 #3172 时，检查器要求版本 32。存储迁移和协议变更分别决策。只有后续保留这两个方法，才需要为它们同步升级 TypeScript Host 和 Rust shell、重新生成契约、写升级说明并验证旧版拒绝混用。AiphaBee 接入 0.53 无需采用预览库或新方法；经 [S4 固定 CLI 审计](researches/2026-12-13-3166-s3-s4-evidence.md#2-s4-pinned-vendor-cli-capability-audit)确认两家 CLI 均缺幂等键与精确回读后，`feat/s3-s4-execution` 已正式延后 schema 19 与 Bridge 32。
+**0.54 预览单独验证。** 0.53 固定桌面 schema 18、Bridge 31。#3172 草稿用 schema 19，Bridge 仍写 31，渲染端方法从 184 个增至 186 个，新增 `feishu.prepareRetry` 和 `dingtalk.prepareRetry`。用仓库的 [Bridge 版本检查](../scripts/ci/check-bridge-version.mjs)复算，两个分支以 v0.52.0 为基线都能通过。以 0.53 的 Bridge 31 为基线检查 #3172 时，检查器要求版本 32。存储迁移和协议变更分别决策。只有后续保留这两个方法，才需要为它们同步升级 TypeScript Host 和 Rust shell、重新生成契约、写升级说明并验证旧版拒绝混用。AiphaBee 接入 0.53 无需采用预览库或新方法；经 [S4 固定 CLI 审计](researches/2026-12-13-3166-s3-s4-evidence.md#2-s4-pinned-vendor-cli-capability-audit)确认两家 CLI 均缺幂等键与精确回读后，`feat/s3-s4-execution` 已延后 schema 19 与 #3172 的两个新方法。`main` 后来因 [#3189](https://github.com/aimpact-inc/byok-sdk/pull/3189) 的远程控制升到 Bridge 32，以后若加入这两个方法，需再升一版。
 
 ### AiphaBee 一次接入清单
 
