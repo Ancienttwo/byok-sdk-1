@@ -219,11 +219,8 @@ export class CliConnectorService {
           }
           remote = await this.vendor.upload(this.cli.run, account, file, name, existing, cwd, signal);
         }
-        signal.throwIfAborted();
-        const current = await this.#account(signal);
-        if (current.key !== account.key || (options?.expectedAccount !== undefined && current.key !== options.expectedAccount)) {
-          throw new CliAutoSaveSkipped('Connector account changed before saving');
-        }
+        // A completed remote write always keeps its receipt, even if the account, switch or Host state changed meanwhile.
+        // Without the receipt the next save creates a second remote document.
         const stored: StoredCliArtifact = { ...remote, rev: input.rev };
         this.artifacts.put(account.key, input, stored);
         return stored;

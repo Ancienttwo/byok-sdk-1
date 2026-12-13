@@ -240,7 +240,7 @@ describe.skipIf(process.platform === 'win32')('official CLI connectors', () => {
     expect(await f.domain.handlers[`${id}.saved`]({ artifactId: 'r1', format: 'markdown' })).toBeNull();
   });
 
-  it('aborts before artifacts.put without writing a receipt if the account switches mid-flight', async () => {
+  it('keeps the receipt of a completed write under its own account if the account switches mid-flight', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'byok-cli-midflight-'));
     cleanups.push(() => rm(root, { recursive: true, force: true }));
     const pin = pins.feishu;
@@ -270,10 +270,9 @@ describe.skipIf(process.platform === 'win32')('official CLI connectors', () => {
     );
     cleanups.push(() => service.close());
 
-    await expect(service.save(
-      { artifactId: 'r1', format: 'markdown', title: 'Race', content: 'hello', rev: 1 },
-      { expectedAccount: 'acct-a' },
-    )).rejects.toThrow('Connector account changed before saving');
-    expect(put).not.toHaveBeenCalled();
+    const input = { artifactId: 'r1', format: 'markdown', title: 'Race', content: 'hello', rev: 1 } as const;
+    const receipt = { id: 'doc-1', url: 'https://example.com/doc-1', rev: 1 };
+    await expect(service.save(input, { expectedAccount: 'acct-a' })).resolves.toEqual(receipt);
+    expect(put.mock.calls).toEqual([['acct-a', input, receipt]]);
   });
 });

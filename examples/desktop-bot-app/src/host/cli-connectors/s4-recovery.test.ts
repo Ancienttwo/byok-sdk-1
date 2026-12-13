@@ -494,7 +494,7 @@ describe.skipIf(process.platform === 'win32').each(['feishu', 'dingtalk'] as con
       expect(reopened.cliArtifactSave(id, accountB, { artifactId: 'bot1/r1', format: 'markdown' })).toBeUndefined();
     });
 
-    it('aborts stale account A save on A -> B switch (pre-dispatch & mid-flight) with zero writes/receipts on B, then succeeds when B triggers', async () => {
+    it('skips queued account A saves on A -> B switch, keeps the receipt of a write A already completed, and never duplicates it', async () => {
       const root = await mkdtemp(path.join(os.tmpdir(), `byok-s4-${id}-switch-`));
       cleanups.push(() => rm(root, { recursive: true, force: true }));
       const cli = await installFakeCli(root, id, 'A');
@@ -529,15 +529,18 @@ describe.skipIf(process.platform === 'win32').each(['feishu', 'dingtalk'] as con
       expect(host.store.cliArtifactSave(id, accountB, { artifactId: 'bot1/r2', format: 'markdown' })).toBeUndefined();
       expect(host.logs).toEqual([]);
 
-      // 2) Mid-flight race: switch back to A, let r1 start on A and flip A -> B inside vendor.document before artifacts.put.
+      // 2) Mid-flight race: switch back to A, let r1 start on A and flip A -> B inside vendor.document.
       await cli.setState({ activeAccount: 'A' });
       await cli.setHooks({ switchOnDoc: 'B' });
       host.autoSave.trigger(id);
       await host.autoSave.idle();
 
-      // r1 wrote remotely to A but post-write #account check aborted before artifacts.put; r2 aborted pre-dispatch with 0 writes to B!
-      expect((await cli.remote()).accounts.B.docs).toEqual([]);
-      expect(host.store.cliArtifactSave(id, accountA, { artifactId: 'bot1/r1', format: 'markdown' })).toBeUndefined();
+      // r1 completed on A and keeps A's receipt; r2 is skipped before dispatch with no write to B.
+      const remoteMidFlight = await cli.remote();
+      expect(remoteMidFlight.accounts.A.docs.map(doc => doc.title)).toEqual(['Switch Race Alpha']);
+      expect(remoteMidFlight.accounts.B.docs).toEqual([]);
+      const receiptOnA = { id: remoteMidFlight.accounts.A.docs[0]!.id, rev: 1 };
+      expect(host.store.cliArtifactSave(id, accountA, { artifactId: 'bot1/r1', format: 'markdown' })).toMatchObject(receiptOnA);
       expect(host.store.cliArtifactSave(id, accountB, { artifactId: 'bot1/r1', format: 'markdown' })).toBeUndefined();
       expect(host.store.cliArtifactSave(id, accountB, { artifactId: 'bot1/r2', format: 'markdown' })).toBeUndefined();
       expect(host.logs).toEqual([]);
@@ -556,13 +559,14 @@ describe.skipIf(process.platform === 'win32').each(['feishu', 'dingtalk'] as con
         id: remoteAfterB.accounts.B.docs[1]!.id,
         rev: 1,
       });
-      expect(host.store.cliArtifactSave(id, accountA, { artifactId: 'bot1/r1', format: 'markdown' })).toBeUndefined();
+      expect(host.store.cliArtifactSave(id, accountA, { artifactId: 'bot1/r1', format: 'markdown' })).toMatchObject(receiptOnA);
 
-      // 4) Switching back to A also succeeds cleanly (stale-account skip did not poison A's rev 1).
+      // 4) Back on A, only the skipped r2 is created; r1 keeps its original document.
       await cli.setState({ activeAccount: 'A' });
       host.autoSave.trigger(id);
       await host.autoSave.idle();
-      expect(host.store.cliArtifactSave(id, accountA, { artifactId: 'bot1/r1', format: 'markdown' })).toMatchObject({ rev: 1 });
+      expect((await cli.remote()).accounts.A.docs.map(doc => doc.title)).toEqual(['Switch Race Alpha', 'Switch Race Beta']);
+      expect(host.store.cliArtifactSave(id, accountA, { artifactId: 'bot1/r1', format: 'markdown' })).toMatchObject(receiptOnA);
       expect(host.store.cliArtifactSave(id, accountA, { artifactId: 'bot1/r2', format: 'markdown' })).toMatchObject({ rev: 1 });
       expect(host.logs).toEqual([]);
     });
@@ -711,7 +715,7 @@ describe.skipIf(process.platform === 'win32').each(['feishu', 'dingtalk'] as con
       expect((await cli.calls()).filter(call => call.verb === '+create')).toHaveLength(1);
     });
 
-    it('fails closed on timeout, abort, Bot switch revocation, and mid-flight logout with zero bogus receipts while unrelated work continues', async () => {
+    it('fails closed on timeout, abort and Bot switch revocation, and keeps a completed receipt across mid-flight logout', async () => {
       const root = await mkdtemp(path.join(os.tmpdir(), `byok-s4-${id}-faults-`));
       cleanups.push(() => rm(root, { recursive: true, force: true }));
       const cli = await installFakeCli(root, id, 'A');
@@ -806,7 +810,7 @@ describe.skipIf(process.platform === 'win32').each(['feishu', 'dingtalk'] as con
         await revokeHost.close();
       }
 
-      // 4) Logout mid-flight during remote write fails closed before artifacts.put with zero bogus receipts; unrelated connector succeeds.
+      // 4) Logout during a remote write that completes keeps its receipt; the unrelated connector succeeds.
       {
         const logoutHost = await createTestHost(root, dbPath);
         cleanups.push(() => logoutHost.close());
@@ -816,11 +820,11 @@ describe.skipIf(process.platform === 'win32').each(['feishu', 'dingtalk'] as con
           artifactId: `bot1/${r3.id}`,
           format: 'markdown',
           title: 'Logout Guard Report',
-          content: 'Should not commit receipt after logout',
+          content: 'Keeps its receipt after logout',
           rev: 1,
-        })).rejects.toMatchObject({ code: 'method_failed', message: 'The connector could not complete this request.' });
+        })).resolves.toMatchObject({ rev: 1 });
 
-        expect(logoutHost.store.cliArtifactSave(id, accountA, { artifactId: `bot1/${r3.id}`, format: 'markdown' })).toBeUndefined();
+        expect(logoutHost.store.cliArtifactSave(id, accountA, { artifactId: `bot1/${r3.id}`, format: 'markdown' })).toMatchObject({ rev: 1 });
         expect(await logoutHost.domain.handlers[`${id}.view`](undefined)).toEqual({ state: 'none' });
         expect(await logoutHost.domain.handlers[`${otherId}.save`]({
           artifactId: 'bot-other/r1',
