@@ -22,7 +22,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { SyntaxKind as K } from 'typescript/unstable/ast';
 import { API as TsApi } from 'typescript/unstable/sync';
-import { readCargoMetadata, rustLicenseInventory } from './package/license-gate.mjs';
+import { nshTsxPackageInventory, readCargoMetadata, rustLicenseInventory } from './package/license-gate.mjs';
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const SCRIPT_DIR = dirname(SCRIPT_PATH);
@@ -1085,7 +1085,13 @@ function releaseIsolationInputs(chunkPath, source, map, appDir) {
       source: content,
       ext: extname(name),
       visit: (sourceFile) => {
-        assert.ok(!extractSpecifiersFromAst(sourceFile).includes('nsh/updater'),
+        const specifiers = extractSpecifiersFromAst(sourceFile);
+        // The app UI entry applies the brand's typography, status and progress defaults (ADR-0052 D6).
+        if (name === 'App.tsx' || (name.startsWith('src/') && !name.startsWith('src/ui/'))) {
+          assert.ok(!specifiers.some((item) => item === 'nsh-design' || item.startsWith('nsh-design/')),
+            `Import NSH Design through src/ui/index.ts in ${entry} (${chunkPath})`);
+        }
+        assert.ok(!specifiers.includes('nsh/updater'),
           `ADR-052 D5 forbids importing nsh/updater in ${entry} (${chunkPath})`);
         for (const finding of isolationFindingsFromAst(sourceFile)) {
           assert.ok(
@@ -1250,6 +1256,9 @@ async function runPackage(args, pin) {
       });
       verifyPackagedBundle(buildOut, packageLayout(process.platform, config, options.out).nsh, project);
       return crates;
+    },
+    readNshPackages() {
+      return nshTsxPackageInventory({ lockPath: join(NSH_APP_DIR, 'nsh.lock') });
     },
     verifyPackagedNsh(dir, updater) {
       const capabilities = JSON.parse(readFileSync(join(dir, 'capabilities.json'), 'utf8'));
