@@ -708,7 +708,8 @@ describe('Mobile remote listener & Host integration (#3091)', () => {
     await makeRoot();
     useFakeRuntimeAdapters();
     const secrets = new InMemorySecretStore<string>();
-    const host1 = await composeHost(baseOptions(secrets));
+    const deviceCredentials = new InMemoryDeviceCredentialBackend();
+    const host1 = await composeHost(baseOptions(secrets, { deviceCredentials }));
     try {
       expect(await host1.domains.handlers['connect.mobileSetEnabled']({ enabled: true })).toMatchObject({ listening: true });
     } finally {
@@ -716,7 +717,7 @@ describe('Mobile remote listener & Host integration (#3091)', () => {
     }
 
     vi.spyOn(secrets, 'get').mockRejectedValueOnce(new Error('keychain locked'));
-    const host2 = await composeHost(baseOptions(secrets));
+    const host2 = await composeHost(baseOptions(secrets, { deviceCredentials }));
     try {
       const view = await host2.domains.handlers['connect.mobileView'](undefined);
       expect(view).toMatchObject({ enabled: true, listening: false });
